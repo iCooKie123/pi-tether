@@ -263,6 +263,14 @@ void main() {
     test('concurrent publish is queued and republished after the first finishes', () async {
       final owner = await _newOwner();
       final storage = PairingStorage(_FakeSecureStorage());
+      // Seed a peer so the republish carries members (the empty-on-existing
+      // safety net would otherwise refuse the queued publish).
+      await storage.savePeer(const PeerRecord(
+        remoteEpk: 'epk-local',
+        sessionName: 'local',
+        relayUrl: 'wss://r',
+        pairedAt: '2026-05-15T10:30:00Z',
+      ));
       final bridge = await _bootedBridge(storage, owner.keyPair, owner.ownerPk);
       final hash = await MeshClient.ownerPkHash(owner.ownerPk);
       final s = _stubDio();
