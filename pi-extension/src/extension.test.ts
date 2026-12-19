@@ -6204,3 +6204,165 @@ describe("model meta", () => {
     }
   });
 });
+
+// ── Flows e2e: full-session walkthroughs through the real extension ──────────
+// Fake pi events in, relay wire out: every app-facing flow in one pass, CI-
+// runnable with no pi process and no LLM (the in-process counterpart of
+// session/e2e.test.ts's FakePiForward, on the app-wire harness).
+describe("flows e2e (full-session walkthrough)", () => {
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+
+  function wireFrom(relay: MockRelay, from: number, peer: string) {
+    // The in-memory peer set accumulates across tests in this file (module
+    // state), so broadcasts fan out to every paired peer on the current
+    // relay — filter to the peer under test.
+    return relay.send.mock.calls.slice(from)
+      .map((c) => decodeSentCt(c[0] as string))
+      .filter((d) => d.peer === peer)
+      .map((d) => d.inner);
+  }
+
+  test("full turn: user_input → thinking/text/tools → agent_done, resync replays in order", async () => {
+    await _pairForTest("ownerFlow__e2e");
+    const relay = relayRef.current!;
+    const onInput = captureEventHandler("input");
+    const onUpdate = captureEventHandler("message_update");
+    const onToolStart = captureEventHandler("tool_execution_start");
+    const onToolEnd = captureEventHandler("tool_execution_end");
+    const onMessageEnd = captureEventHandler("message_end");
+    const onAgentEnd = captureEventHandler("agent_end");
+
+    relay.emit("message", makeInnerLine("ownerFlow__e2e", { type: "session_sync", id: "sync-f-1", thinking: true }));
+    await settle();
+    const from = relay.send.mock.calls.length;
+
+    onInput({ source: "terminal", text: "hello" } as unknown as Parameters<typeof onInput>[0]);
+    onMessageEnd({ message: { role: "user", content: "hello", timestamp: 1000 } } as unknown as Parameters<typeof onMessageEnd>[0]);
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "plan:" } } as unknown as Parameters<typeof onUpdate>[0]);
+    onUpdate({ assistantMessageEvent: { type: "text_delta", delta: "Hi " } } as unknown as Parameters<typeof onUpdate>[0]);
+    onToolStart({ toolCallId: "t1", toolName: "bash", args: { command: "ls" } } as unknown as Parameters<typeof onToolStart>[0]);
+    onToolEnd({ toolCallId: "t1", toolName: "bash", result: "ok", isError: false } as unknown as Parameters<typeof onToolEnd>[0]);
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "more" } } as unknown as Parameters<typeof onUpdate>[0]);
+    onUpdate({ assistantMessageEvent: { type: "text_delta", delta: "there" } } as unknown as Parameters<typeof onUpdate>[0]);
+    onMessageEnd({ message: { role: "assistant", content: [{ type: "thinking", thinking: "plan:" }, { type: "text", text: "Hi there" }, { type: "toolCall", id: "t1", name: "bash", arguments: { command: "ls" } }], timestamp: 2000 } } as unknown as Parameters<typeof onMessageEnd>[0]);
+    onMessageEnd({ message: { role: "toolResult", toolCallId: "t1", content: "ok", timestamp: 2100 } } as unknown as Parameters<typeof onMessageEnd>[0]);
+    onAgentEnd();
+
+    expect(wireFrom(relay, from, "ownerFlow__e2e").map((d) => d.type)).toEqual([
+      "user_input",
+      "thinking_chunk",
+      "agent_chunk",
+      "tool_request",
+      "tool_result",
+      "thinking_chunk",
+      "agent_chunk",
+      "agent_done",
+    ]);
+
+    const from2 = relay.send.mock.calls.length;
+    relay.emit("message", makeInnerLine("ownerFlow__e2e", { type: "session_sync", id: "sync-f-2", thinking: true }));
+    await settle();
+    const hist = wireFrom(relay, from2, "ownerFlow__e2e").find((d) => d.type === "session_history");
+    const mine = (hist?.events as Array<{ type: string; text?: string; in_reply_to?: string; tool_call_id?: string }>)
+      ?.filter((e) =>
+        (e.type === "user_input" && e.text === "hello") ||
+        e.in_reply_to === "sync_1000" ||
+        (e.type === "tool_request" && e.tool_call_id === "t1") ||
+        (e.type === "tool_result" && e.tool_call_id === "t1"));
+    expect(mine?.map((e) => e.type)).toEqual([
+      "user_input",
+      "thinking",
+      "agent_message",
+      "tool_request",
+      "tool_result",
+    ]);
+  });
+
+  test("thinking capability gates live stream, flips per sync; history clamps >16KiB", async () => {
+    await _pairForTest("ownerFlow__gate");
+    const relay = relayRef.current!;
+    const onInput = captureEventHandler("input");
+    const onUpdate = captureEventHandler("message_update");
+    const onMessageEnd = captureEventHandler("message_end");
+    onInput({ source: "terminal", text: "go" } as unknown as Parameters<typeof onInput>[0]);
+
+    async function syncThenProbe(thinking: boolean | undefined): Promise<string[]> {
+      const inner: Record<string, unknown> = { type: "session_sync", id: `sync-g-${thinking === true ? "on" : "off"}-${relay.send.mock.calls.length}`, thinking };
+      relay.emit("message", makeInnerLine("ownerFlow__gate", inner));
+      await settle();
+      const from = relay.send.mock.calls.length;
+      onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "x" } } as unknown as Parameters<typeof onUpdate>[0]);
+      await settle();
+      return wireFrom(relay, from, "ownerFlow__gate").map((d) => d.type);
+    }
+
+    expect(await syncThenProbe(undefined)).not.toContain("thinking_chunk");
+    expect(await syncThenProbe(true)).toContain("thinking_chunk");
+    expect(await syncThenProbe(false)).not.toContain("thinking_chunk");
+
+    // History clamp: a 17 KiB thinking block replays truncated with the marker.
+    onMessageEnd({ message: { role: "assistant", content: [{ type: "thinking", thinking: "a".repeat(17 * 1024) }], timestamp: 3000 } } as unknown as Parameters<typeof onMessageEnd>[0]);
+    const from = relay.send.mock.calls.length;
+    relay.emit("message", makeInnerLine("ownerFlow__gate", { type: "session_sync", id: "sync-g-clamp", thinking: true }));
+    await settle();
+    const hist = wireFrom(relay, from, "ownerFlow__gate").find((d) => d.type === "session_history");
+    const ev = (hist?.events as Array<{ type: string; text?: string; ts?: number }>)
+      .filter((e) => e.ts === 3000 && e.type === "thinking")[0];
+    expect(ev?.text?.endsWith("… (truncated)")).toBe(true);
+    expect((ev?.text ?? "").length).toBe(16 * 1024 + "… (truncated)".length);
+  });
+
+  test("input hygiene: extension source and control prefix never reach the app", async () => {
+    await _pairForTest("ownerFlow__input");
+    const relay = relayRef.current!;
+    const onInput = captureEventHandler("input");
+    const from = relay.send.mock.calls.length;
+    onInput({ source: "extension", text: "quiet" } as unknown as Parameters<typeof onInput>[0]);
+    onInput({ source: "terminal", text: CTRL_PREFIX + "ping" } as unknown as Parameters<typeof onInput>[0]);
+    onInput({ source: "terminal", text: "real" } as unknown as Parameters<typeof onInput>[0]);
+    const wire = wireFrom(relay, from, "ownerFlow__input");
+    expect(wire.filter((t) => t.type === "user_input")).toHaveLength(1);
+  });
+
+  test("failed turn surfaces as error then agent_done", async () => {
+    await _pairForTest("ownerFlow__err");
+    const relay = relayRef.current!;
+    const onInput = captureEventHandler("input");
+    const onMessageEnd = captureEventHandler("message_end");
+    const onAgentEnd = captureEventHandler("agent_end");
+    const from = relay.send.mock.calls.length;
+    onInput({ source: "terminal", text: "hi" } as unknown as Parameters<typeof onInput>[0]);
+    onMessageEnd({ message: { role: "assistant", content: [], stopReason: "error", errorMessage: "boom" } } as unknown as Parameters<typeof onMessageEnd>[0]);
+    onAgentEnd();
+    const wire = wireFrom(relay, from, "ownerFlow__err");
+    expect(wire.find((d) => d.type === "error")).toMatchObject({ code: "provider_error", message: "boom" });
+    expect(wire.map((d) => d.type).at(-1)).toBe("agent_done");
+  });
+
+  test("thinking-only turn: chunk + done, no agent_chunk; history has thinking but no agent_message", async () => {
+    await _pairForTest("ownerFlow__tonly");
+    const relay = relayRef.current!;
+    const onInput = captureEventHandler("input");
+    const onUpdate = captureEventHandler("message_update");
+    const onMessageEnd = captureEventHandler("message_end");
+    const onAgentEnd = captureEventHandler("agent_end");
+    onInput({ source: "terminal", text: "think" } as unknown as Parameters<typeof onInput>[0]);
+    relay.emit("message", makeInnerLine("ownerFlow__tonly", { type: "session_sync", id: "sync-t-1", thinking: true }));
+    await settle();
+    const from = relay.send.mock.calls.length;
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "only reasoning" } } as unknown as Parameters<typeof onUpdate>[0]);
+    onMessageEnd({ message: { role: "assistant", content: [{ type: "thinking", thinking: "only reasoning" }], timestamp: 4000 } } as unknown as Parameters<typeof onMessageEnd>[0]);
+    onAgentEnd();
+    const wire = wireFrom(relay, from, "ownerFlow__tonly").map((d) => d.type);
+    expect(wire).toEqual(["thinking_chunk", "agent_done"]);
+    const from2 = relay.send.mock.calls.length;
+    relay.emit("message", makeInnerLine("ownerFlow__tonly", { type: "session_sync", id: "sync-t-2", thinking: true }));
+    await settle();
+    const hist = wireFrom(relay, from2, "ownerFlow__tonly").find((d) => d.type === "session_history");
+    const types = (hist?.events as Array<{ type: string; ts?: number }> | undefined)
+      ?.filter((e) => e.ts === 4000)
+      .map((e) => e.type);
+    expect(types).toContain("thinking");
+    expect(types).not.toContain("agent_message");
+  });
+});
