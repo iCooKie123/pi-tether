@@ -4690,7 +4690,12 @@ function _handleSessionSync(
   // Plan/73: learn thinking capability on arrival (before the empty-session
   // early return — declaring still activates even with no history yet).
   const senderId = _peerIdForChannel(sender);
-  if (senderId !== null && msg.thinking === true) _thinkingCapablePeers.add(senderId);
+  // Plan/73 review item 2: capability tracks the LATEST sync, not the first
+  // one — a sync without `thinking: true` removes the peer from the set.
+  if (senderId !== null) {
+    if (msg.thinking === true) _thinkingCapablePeers.add(senderId);
+    else _thinkingCapablePeers.delete(senderId);
+  }
   if (_sessionStartedAt === null) {
     sender.send({
       type: "session_history",

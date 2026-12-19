@@ -1351,6 +1351,26 @@ describe("multi-channel broadcast (W2D)", () => {
     expect(sent.filter((d) => d.inner.type === "thinking_chunk")).toHaveLength(0);
   });
 
+  test("thinking capability is per-sync: a later sync without thinking removes it", async () => {
+    await _pairForTest("ownerE__syncflip");
+    relayRef.current!.emit("message", makeInnerLine("ownerE__syncflip", { type: "session_sync", id: "sync-th-5", thinking: true }));
+    await new Promise<void>((r) => setImmediate(r));
+
+    const onUpdate = captureEventHandler("message_update");
+    const onInput = captureEventHandler("input");
+    onInput({ source: "terminal", text: "hello" } as unknown as Parameters<typeof onInput>[0]);
+
+    // Later sync without the flag → capability dropped (review item 2).
+    relayRef.current!.emit("message", makeInnerLine("ownerE__syncflip", { type: "session_sync", id: "sync-th-6" }));
+    await new Promise<void>((r) => setImmediate(r));
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "x" } } as unknown as Parameters<typeof onUpdate>[0]);
+    const sent = relayRef.current!.send.mock.calls.slice(sendsBefore)
+      .map((c) => c[0] as string).map(decodeSentCt);
+    expect(sent.filter((d) => d.inner.type === "thinking_chunk")).toHaveLength(0);
+  });
+
   test("session_sync from owner A → session_history reply only to A", async () => {
     await _pairForTest("ownerA__1234567890");
     await _pairAdditionalForTest("ownerB__abcdefghij", "Android");

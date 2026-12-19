@@ -1191,6 +1191,8 @@ class SyncService extends Service {
   /// "thinking → narration → tool → thinking" renders in order. No-op when the
   /// turn produced no reasoning. Does NOT clear the text cursor — the caller
   /// finalizes the text right after.
+  /// Invariant: always called PAIRED with [_finalizeSegment] at the same
+  /// boundary (that one nulls `_streaming`); standalone use leaks the buffer.
   void _finalizeThinkingSegment() {
     // Drain any coalesced delta still sitting in the 16ms buffer.
     _flushTimer?.cancel();
