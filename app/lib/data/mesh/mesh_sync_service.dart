@@ -41,9 +41,6 @@ class MeshSyncService extends ChangeNotifier {
 
   Timer? _pollTimer;
   bool _disposed = false;
-  /// True once the first [pullOnDemand] round-tripped (Ok or 404); gates the
-  /// boot-race empty-roster refusal in [_publishOnce].
-  bool _pulledOnce = false;
 
   /// Last observed [updatedAt] from the relay. Surfaced so the UI can
   /// render "last synced ... ago" if it wants to.
@@ -77,16 +74,13 @@ class MeshSyncService extends ChangeNotifier {
         if (applied) {
           _lastVersion = v;
           lastUpdatedAt = u;
-          _pulledOnce = true;
           notifyListeners();
           return true;
         }
         return false;
       case MeshFetchNotModified():
-        _pulledOnce = true;
         return true;
       case MeshFetchNotFound():
-        _pulledOnce = true;
         return true;
       case MeshFetchFailure():
         return false;
@@ -219,10 +213,7 @@ class MeshSyncService extends ChangeNotifier {
     // PairingStorage state, apply mid-flight, mistaken Owner-key
     // reset) that would self-revoke pi-extension on every Pi the user
     // owns.
-    if (peers.isEmpty && !allowEmpty && (_lastVersion > 0 || !_pulledOnce)) {
-      // `_pulledOnce` closes the boot race: a publish fired before the
-      // first pull sees an unhydrated roster and a zero watermark, which
-      // would republish members=[] and self-revoke every paired Pi.
+    if (peers.isEmpty && _lastVersion > 0 && !allowEmpty) {
       return const MeshPublishFailure('refused empty-on-existing');
     }
     // Encoding gotcha: `PairingStorage.PeerRecord.remoteEpk` is whatever

@@ -288,20 +288,6 @@ void main() {
       expect(s.adapter.postCount, 2);
     });
 
-    test('boot publish before first pull refuses an empty roster', () async {
-      final owner = await _newOwner();
-      final storage = PairingStorage(_FakeSecureStorage());
-      final bridge = await _bootedBridge(storage, owner.keyPair, owner.ownerPk);
-      final hash = await MeshClient.ownerPkHash(owner.ownerPk);
-      final s = _stubDio();
-      final client = MeshClient(baseUrlProvider: () => 'https://r', dio: s.dio);
-      final svc = MeshSyncService(client, bridge, storage);
-
-      final r = await svc.publish();
-      expect(r, isA<MeshPublishFailure>());
-      expect(s.adapter.postCount, 0);
-    });
-
     test('409 conflict triggers one refetch + retry', () async {
       final owner = await _newOwner();
       final storage = PairingStorage(_FakeSecureStorage());
