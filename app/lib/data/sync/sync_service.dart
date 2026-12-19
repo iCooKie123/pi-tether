@@ -872,7 +872,7 @@ class SyncService extends Service {
           );
         // Plan/73 — reasoning replayed ahead of the assistant text it precedes.
         case ThinkingEvt(:final inReplyTo, :final text):
-          final k = (thinkingOccurrences[inReplyTo] = (thinkingOccurrences[inReplyTo] ?? 0) + 1)!;
+          final k = (thinkingOccurrences[inReplyTo] = (thinkingOccurrences[inReplyTo] ?? 0) + 1);
           out.add(
             MessageRecord(
               id: k == 1 ? 'thinking_$inReplyTo' : 'thinking_${inReplyTo}_$k',
