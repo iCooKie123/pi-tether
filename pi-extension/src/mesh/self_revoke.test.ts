@@ -798,3 +798,26 @@ describe("SelfRevoke pairing grace window", () => {
     }
   });
 });
+
+describe("SelfRevoke empty-roster envelope", () => {
+  test("empty roster on top of a known pairing keeps the slot inactive instead of revoking", async () => {
+    const owner = generateEd25519Keypair();
+    const self = generateEd25519Keypair();
+    const revoked: string[] = [];
+    const get = vi.fn()
+      .mockResolvedValueOnce(makeEnvelope(owner, 1, [{ remoteEpk: standardKey(self) }]))
+      .mockResolvedValue(makeEnvelope(owner, 2, []));
+    const revoker = new SelfRevoke({
+      client: client(get),
+      storage: storage(vi.fn().mockResolvedValue([standardKey(owner)])),
+      myPubkey: self.publicKey,
+      graceMs: 0,
+      onRevoke: (rawOwnerPubkey) => { revoked.push(rawOwnerPubkey); },
+      log: defaultLog(),
+    });
+
+    await revoker.checkOnce();
+    await revoker.checkOnce();
+    expect(revoked).toHaveLength(0);
+  });
+});

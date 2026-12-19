@@ -395,6 +395,19 @@ export class SelfRevoke {
     }
 
     const previousVersion = this.lastSeenVersion.get(slot.canonicalOwnerPubkey);
+    // An empty roster on top of a known pairing is an owner boot race or
+    // storage reset, not a deliberate removal: keep the slot paired-but-
+    // inactive instead of revoking. A deliberate last-peer revoke in the
+    // owner settings looks identical; accepted trade-off (user decision
+    // 2026-12-19).
+    if (header.members.length === 0 && previousVersion !== undefined) {
+      this.lastSeenVersion.set(slot.canonicalOwnerPubkey, header.version);
+      this.membershipByOwner.set(slot.canonicalOwnerPubkey, membership);
+      this.log.info(
+        `[mesh] event=owner_empty_envelope_inactive owner_fp=${slot.fingerprint} received_version=${header.version}`,
+      );
+      return false;
+    }
     this.lastSeenVersion.set(slot.canonicalOwnerPubkey, header.version);
     this.membershipByOwner.delete(slot.canonicalOwnerPubkey);
     this.pendingRevocations.set(slot.canonicalOwnerPubkey, {
