@@ -574,13 +574,18 @@ class PairRequest extends ClientMessage {
 class SessionSync extends ClientMessage {
   final String id;
   final int? limit;
-  SessionSync({required this.id, this.limit});
+  /// Plan/73 — declares this app can render thinking content; the Pi only
+  /// streams `thinking_chunk` / thinking history events to declaring senders
+  /// (older apps turn every unknown delta into a persisted error bubble).
+  final bool thinking;
+  SessionSync({required this.id, this.limit, this.thinking = false});
 
   @override
   Map<String, dynamic> toJson() => {
     'type': 'session_sync',
     'id': id,
     if (limit != null) 'limit': limit,
+    if (thinking) 'thinking': true,
   };
 }
 
@@ -762,6 +767,9 @@ sealed class ServerMessage {
     final type = json['type'] as String?;
     return switch (type) {
       'agent_chunk' => AgentChunk.fromJson(json),
+      // Plan/73 — reasoning deltas (only sent to apps that declared
+      // session_sync.thinking).
+      'thinking_chunk' => ThinkingChunk.fromJson(json),
       'agent_done' => AgentDone.fromJson(json),
       'tool_request' => ToolRequest.fromJson(json),
       'tool_result' => ToolResult.fromJson(json),
@@ -803,6 +811,18 @@ class AgentChunk extends ServerMessage {
   AgentChunk({required this.inReplyTo, required this.delta});
 
   factory AgentChunk.fromJson(Map<String, dynamic> j) => AgentChunk(
+    inReplyTo: j['in_reply_to'] as String,
+    delta: j['delta'] as String,
+  );
+}
+
+/// Plan/73 — reasoning delta mirroring [AgentChunk]'s turn binding.
+class ThinkingChunk extends ServerMessage {
+  final String inReplyTo;
+  final String delta;
+  ThinkingChunk({required this.inReplyTo, required this.delta});
+
+  factory ThinkingChunk.fromJson(Map<String, dynamic> j) => ThinkingChunk(
     inReplyTo: j['in_reply_to'] as String,
     delta: j['delta'] as String,
   );
@@ -1190,6 +1210,12 @@ sealed class SessionHistoryEvent {
         summary: (j['summary'] as String?) ?? '',
         tokensBefore: (j['tokens_before'] as num?)?.toInt(),
       ),
+      // Plan/73 — reasoning text replayed for thinking-capable apps.
+      'thinking' => ThinkingEvt(
+        ts: ts,
+        inReplyTo: j['in_reply_to'] as String,
+        text: j['text'] as String,
+      ),
       final t => throw UnsupportedTypeException(t ?? ''),
     };
   }
@@ -1253,6 +1279,18 @@ class CompactionEvt extends SessionHistoryEvent {
     required super.ts,
     required this.summary,
     this.tokensBefore,
+  });
+}
+
+/// Plan/73 — reasoning text of an assistant turn replayed from
+/// `session_history`; `inReplyTo` matches the [AgentMessageEvt] it precedes.
+class ThinkingEvt extends SessionHistoryEvent {
+  final String inReplyTo;
+  final String text;
+  const ThinkingEvt({
+    required super.ts,
+    required this.inReplyTo,
+    required this.text,
   });
 }
 

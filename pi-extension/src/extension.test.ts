@@ -1280,6 +1280,77 @@ describe("multi-channel broadcast (W2D)", () => {
     expect(recipients).toEqual(new Set(["ownerA__1234567890", "ownerB__abcdefghij"]));
   });
 
+  // ── Plan/73 thinking content (capability-gated broadcast) ─────────────────
+
+  test("thinking_delta → thinking_chunk only to owners that declared session_sync.thinking", async () => {
+    await _pairForTest("ownerA__1234567890");
+    await _pairAdditionalForTest("ownerB__abcdefghij", "Android");
+
+    // A declares thinking capability; B syncs without the flag → stays blind.
+    relayRef.current!.emit("message", makeInnerLine("ownerA__1234567890", { type: "session_sync", id: "sync-th-1", thinking: true }));
+    relayRef.current!.emit("message", makeInnerLine("ownerB__abcdefghij", { type: "session_sync", id: "sync-th-2" }));
+    await new Promise<void>((r) => setImmediate(r));
+
+    const onUpdate = captureEventHandler("message_update");
+    const onInput = captureEventHandler("input");
+    onInput({ source: "terminal", text: "hello" } as unknown as Parameters<typeof onInput>[0]);
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "reasoning…" } } as unknown as Parameters<typeof onUpdate>[0]);
+
+    const sent = relayRef.current!.send.mock.calls.slice(sendsBefore)
+      .map((c) => c[0] as string).map(decodeSentCt);
+    const chunks = sent.filter((d) => d.inner.type === "thinking_chunk");
+    // Only the declaring owner gets reasoning deltas.
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]!.peer).toBe("ownerA__1234567890");
+    expect(chunks[0]!.inner).toMatchObject({ type: "thinking_chunk", delta: "reasoning…" });
+  });
+
+  test("non-capable owner (session_sync without thinking) gets NO thinking_chunk", async () => {
+    await _pairForTest("ownerC__klmnopqrst");
+    relayRef.current!.emit("message", makeInnerLine("ownerC__klmnopqrst", { type: "session_sync", id: "sync-th-3" }));
+    await new Promise<void>((r) => setImmediate(r));
+
+    const onUpdate = captureEventHandler("message_update");
+    const onInput = captureEventHandler("input");
+    onInput({ source: "terminal", text: "hello" } as unknown as Parameters<typeof onInput>[0]);
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "secret reasoning" } } as unknown as Parameters<typeof onUpdate>[0]);
+
+    const sent = relayRef.current!.send.mock.calls.slice(sendsBefore)
+      .map((c) => c[0] as string).map(decodeSentCt);
+    expect(sent.filter((d) => d.inner.type === "thinking_chunk")).toHaveLength(0);
+    // Text deltas still broadcast to everyone — gating is thinking-only.
+    onUpdate({ assistantMessageEvent: { type: "text_delta", delta: "visible" } } as unknown as Parameters<typeof onUpdate>[0]);
+    const after = relayRef.current!.send.mock.calls.slice(sendsBefore)
+      .map((c) => c[0] as string).map(decodeSentCt);
+    expect(after.filter((d) => d.inner.type === "agent_chunk").length).toBeGreaterThan(0);
+  });
+
+  test("thinking capability dies with the peer (_onPeerDisconnect)", async () => {
+    await _pairForTest("ownerD__qrstuvwxyz01");
+    relayRef.current!.emit("message", makeInnerLine("ownerD__qrstuvwxyz01", { type: "session_sync", id: "sync-th-4", thinking: true }));
+    await new Promise<void>((r) => setImmediate(r));
+
+    const onUpdate = captureEventHandler("message_update");
+    const onInput = captureEventHandler("input");
+    onInput({ source: "terminal", text: "hello" } as unknown as Parameters<typeof onInput>[0]);
+
+    let sendsBefore = relayRef.current!.send.mock.calls.length;
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "a" } } as unknown as Parameters<typeof onInput>[0]);
+    let sent = relayRef.current!.send.mock.calls.slice(sendsBefore)
+      .map((c) => c[0] as string).map(decodeSentCt);
+    expect(sent.filter((d) => d.inner.type === "thinking_chunk")).toHaveLength(1);
+
+    _onPeerDisconnect("ownerD__qrstuvwxyz01");
+    sendsBefore = relayRef.current!.send.mock.calls.length;
+    onUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "b" } } as unknown as Parameters<typeof onInput>[0]);
+    sent = relayRef.current!.send.mock.calls.slice(sendsBefore)
+      .map((c) => c[0] as string).map(decodeSentCt);
+    // Detach cleared the capability — no thinking_chunk, and no stale entry.
+    expect(sent.filter((d) => d.inner.type === "thinking_chunk")).toHaveLength(0);
+  });
+
   test("session_sync from owner A → session_history reply only to A", async () => {
     await _pairForTest("ownerA__1234567890");
     await _pairAdditionalForTest("ownerB__abcdefghij", "Android");
@@ -3665,6 +3736,152 @@ describe("session sync", () => {
     const roomId = pairOks[0]!.inner["room_id"] as unknown;
     expect(typeof roomId).toBe("string");
     expect(roomId as string).toMatch(/^[A-Za-z0-9_-]{12}$/);
+  });
+
+  // ── Plan/73 thinking content (history replay) ─────────────────────────────
+
+  test("session_sync thinking:true → thinking events replay BEFORE agent_message", async () => {
+    await _pairForTest("peer-ss-thinking");
+    const ts = 1_700_000_000_000;
+    _setSessionStartedAtForTest(ts);
+    _setMessageBufferForTest([
+      { role: "user", content: "why?", timestamp: ts + 1 },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "let me reason" },
+          { type: "text", text: "because…" },
+        ],
+        timestamp: ts + 2,
+      },
+    ]);
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage(
+      { type: "session_sync", id: "req-th", thinking: true },
+      { abort: () => undefined },
+    );
+
+    const sent = relayRef.current!.send.mock.calls.slice(sendsBefore).map((c) => c[0] as string);
+    const h = sent.map(decodeSentCt).find((d) => d.inner.type === "session_history")!;
+    const events = h.inner["events"] as Array<{ type: string; text?: string; in_reply_to?: string }>;
+    // SDK content-array order: thinking precedes the answer text.
+    expect(events.map((e) => e.type)).toEqual(["user_input", "thinking", "agent_message"]);
+    expect(events[1]).toMatchObject({ type: "thinking", text: "let me reason", in_reply_to: `sync_${ts + 1}` });
+    expect(events[2]!.in_reply_to).toBe(events[1]!.in_reply_to);
+  });
+
+  test("session_sync without thinking → thinking events omitted from history", async () => {
+    await _pairForTest("peer-ss-thinking-off");
+    const ts = 1_700_000_000_000;
+    _setSessionStartedAtForTest(ts);
+    _setMessageBufferForTest([
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: "ok" }],
+        timestamp: ts + 1,
+      },
+    ]);
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage({ type: "session_sync", id: "req-th-off" }, { abort: () => undefined });
+
+    const h = (relayRef.current!.send.mock.calls.slice(sendsBefore).map((c) => c[0] as string))
+      .map(decodeSentCt).find((d) => d.inner.type === "session_history")!;
+    const events = h.inner["events"] as Array<{ type: string }>;
+    expect(events.map((e) => e.type)).toEqual(["agent_message"]);
+    expect(JSON.stringify(h.inner["events"])).not.toContain("hidden");
+  });
+
+  test("thinking text clamped to 16KB + truncation suffix (4MiB frame guard)", async () => {
+    await _pairForTest("peer-ss-thinking-clamp");
+    const ts = 1_700_000_000_000;
+    _setSessionStartedAtForTest(ts);
+    const long = "x".repeat(16 * 1024 + 100);
+    _setMessageBufferForTest([
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: long }, { type: "text", text: "ok" }],
+        timestamp: ts + 1,
+      },
+    ]);
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage(
+      { type: "session_sync", id: "req-th-clamp", thinking: true },
+      { abort: () => undefined },
+    );
+
+    const h = (relayRef.current!.send.mock.calls.slice(sendsBefore).map((c) => c[0] as string))
+      .map(decodeSentCt).find((d) => d.inner.type === "session_history")!;
+    const events = h.inner["events"] as Array<{ type: string; text?: string }>;
+    const thinking = events.find((e) => e.type === "thinking")!;
+    expect(thinking.text!.length).toBe(16 * 1024 + "… (truncated)".length);
+    expect(thinking.text!.slice(0, 16 * 1024)).toBe("x".repeat(16 * 1024));
+    expect(thinking.text!.endsWith("… (truncated)")).toBe(true);
+  });
+
+  test("empty thinking block emits no thinking event (plan/73)", async () => {
+    await _pairForTest("peer-ss-thinking-empty");
+    const ts = 1_700_000_000_000;
+    _setSessionStartedAtForTest(ts);
+    _setMessageBufferForTest([
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "" }, { type: "text", text: "ok" }],
+        timestamp: ts + 1,
+      },
+    ]);
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage(
+      { type: "session_sync", id: "req-th-empty", thinking: true },
+      { abort: () => undefined },
+    );
+
+    const h = (relayRef.current!.send.mock.calls.slice(sendsBefore).map((c) => c[0] as string))
+      .map(decodeSentCt).find((d) => d.inner.type === "session_history")!;
+    const events = h.inner["events"] as Array<{ type: string }>;
+    expect(events.map((e) => e.type)).toEqual(["agent_message"]);
+  });
+
+  test("thinking at exactly 16KB is NOT truncated (boundary)", async () => {
+    await _pairForTest("peer-ss-thinking-bound");
+    const ts = 1_700_000_000_000;
+    _setSessionStartedAtForTest(ts);
+    const exact = "y".repeat(16 * 1024);
+    _setMessageBufferForTest([
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: exact }, { type: "text", text: "ok" }],
+        timestamp: ts + 1,
+      },
+    ]);
+
+    const sendsBefore = relayRef.current!.send.mock.calls.length;
+    routeClientMessage(
+      { type: "session_sync", id: "req-th-bound", thinking: true },
+      { abort: () => undefined },
+    );
+
+    const h = (relayRef.current!.send.mock.calls.slice(sendsBefore).map((c) => c[0] as string))
+      .map(decodeSentCt).find((d) => d.inner.type === "session_history")!;
+    const events = h.inner["events"] as Array<{ type: string; text?: string }>;
+    const thinking = events.find((e) => e.type === "thinking")!;
+    expect(thinking.text).toBe(exact);
+    expect(thinking.text!.endsWith("… (truncated)")).toBe(false);
+  });
+
+  test("mapping (plan/73): _mapAgentMessagesToEvents thinking flag on/off", () => {
+    const msgs = [
+      { role: "user", content: "q", timestamp: 1 },
+      { role: "assistant", content: [{ type: "thinking", thinking: "t" }, { type: "text", text: "a" }], timestamp: 2 },
+    ];
+    // Default off → byte-identical to the pre-Plan/73 path.
+    expect(_mapAgentMessagesToEvents(msgs).map((e) => e.type)).toEqual(["user_input", "agent_message"]);
+    const on = _mapAgentMessagesToEvents(msgs, true);
+    expect(on.map((e) => e.type)).toEqual(["user_input", "thinking", "agent_message"]);
+    expect(on[1]).toMatchObject({ type: "thinking", text: "t", in_reply_to: "sync_1" });
   });
 });
 

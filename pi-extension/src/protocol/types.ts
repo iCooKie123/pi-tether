@@ -188,7 +188,11 @@ export type ClientMessage =
   | { type: "approve_tool"; id: string; tool_call_id: string; decision: "allow" | "deny" }
   | { type: "cancel"; id: string; target_id: string }
   | { type: "ping"; id: string }
-  | { type: "session_sync"; id: string; limit?: number }
+  // Plan/73 — optional `thinking: true` declares the app can render thinking
+  // content; the extension only emits `thinking_chunk` + thinking history
+  // events to declaring senders (old apps would persist every delta as an
+  // UnsupportedType error bubble — capability must be learned, not assumed).
+  | { type: "session_sync"; id: string; limit?: number; thinking?: boolean }
   // Plan/28 — Typed app actions on the paired Pi session. Each carries a
   // structured payload (no string parsing) and gets either `action_ok` or
   // `action_error` back. Visible side-effects (chat output, model change
@@ -257,8 +261,12 @@ export type SessionHistoryEvent =
       usage?: Usage;
     }
   // Plan/32: a context-compaction marker, replayed in history (survives
-  // re-sync like images) so the app re-renders the "context compacted" notice.
-  | { ts: number; type: "compaction"; summary: string; tokens_before: number };
+  // re-sync like images) so the app re-renders "context compacted" notice.
+  | { ts: number; type: "compaction"; summary: string; tokens_before: number }
+  // Plan/73: reasoning text of an assistant turn, replayed in history for
+  // thinking-capable senders. `in_reply_to` matches the agent_message it
+  // precedes. Emitted only when the sender declared `session_sync.thinking`.
+  | { ts: number; type: "thinking"; in_reply_to: string; text: string };
 
 export type ServerMessage =
   | {
@@ -304,6 +312,9 @@ export type ServerMessage =
   | { type: "queued_message_state"; id?: string; text?: string; items?: QueuedMessageItem[] }
   | { type: "steer_consumed"; id: string }
   | { type: "agent_chunk"; in_reply_to: string; delta: string }
+  // Plan/73 — reasoning delta, mirrors agent_chunk's turn binding. Streaming
+  // only to thinking-capable senders (see session_sync.thinking).
+  | { type: "thinking_chunk"; in_reply_to: string; delta: string }
   | { type: "agent_done"; in_reply_to: string; usage?: Usage }
   | { type: "agent_message"; in_reply_to: string; text: string; usage?: Usage }
   // Plan/32: pushed after a context compaction (live, and replayed on history

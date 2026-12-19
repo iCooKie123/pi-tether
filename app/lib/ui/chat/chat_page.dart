@@ -13,6 +13,7 @@ import 'package:app/ui/chat/widgets/attach_sheet.dart';
 import 'package:app/ui/chat/widgets/input_bar.dart';
 import 'package:app/ui/chat/widgets/message_bubble.dart';
 import 'package:app/ui/chat/widgets/streaming_bubble.dart';
+import 'package:app/ui/chat/widgets/thinking_box.dart';
 import 'package:app/ui/chat/widgets/tool_request_card.dart';
 import 'package:app/ui/chat/widgets/extension_ui_sheet.dart';
 import 'package:app_settings/app_settings.dart';
@@ -609,6 +610,9 @@ class _MessageList extends StatelessWidget {
             AssistantMsg() => AssistantBubble(msg),
             ToolEvent() => ToolRequestCard(tool: msg, onDecide: onDecide),
             CompactionMsg() => CompactionBubble(msg),
+            // Plan/73 — reasoning box attached to the turn (dimmed, tap to
+            // collapse; content visible by default).
+            ThinkingMsg() => ThinkingBox(text: msg.text),
           },
         );
       },

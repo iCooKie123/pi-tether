@@ -50,6 +50,11 @@ class SyncService extends Service {
   // Streaming — in-memory only (#7).
   final StringBuffer _chunkBuffer = StringBuffer();
   String _chunkReplyTo = '';
+  // Plan/73 — reasoning deltas stream in parallel with the text, coalesced by
+  // the SAME 16ms timer. Never written to the DB live; only the finalized
+  // segment becomes a `thinking` row (see [_finalizeThinkingSegment]).
+  final StringBuffer _thinkingBuffer = StringBuffer();
+  String _thinkingReplyTo = '';
   Timer? _flushTimer;
   StreamingMessage? _streaming;
   final StreamController<StreamingMessage?> _streamingController =
@@ -163,6 +168,8 @@ class SyncService extends Service {
     _flushTimer = null;
     _chunkBuffer.clear();
     _chunkReplyTo = '';
+    _thinkingBuffer.clear();
+    _thinkingReplyTo = '';
     _workingReplyTo = null;
     _sawRemoteWorking = false;
     _setQueuedMessages(const []);
@@ -378,7 +385,9 @@ class SyncService extends Service {
       return;
     }
     _pendingSyncRequest = false;
-    ch.send(SessionSync(id: _newId()));
+    // Plan/73 — declare thinking capability: the Pi only streams
+    // `thinking_chunk` / thinking history events to declaring apps.
+    ch.send(SessionSync(id: _newId(), thinking: true));
   }
 
   /// Plan/28 — `session_new` acked: wipe the active session's rows + index.
@@ -463,8 +472,18 @@ class SyncService extends Service {
         _flushTimer = Timer(const Duration(milliseconds: 16), _flushChunks);
         _setWorking(true, replyTo: inReplyTo);
 
+      // Plan/73 — reasoning deltas: same coalescing, same whole-turn flag.
+      case ThinkingChunk(:final inReplyTo, :final delta):
+        _thinkingBuffer.write(delta);
+        _thinkingReplyTo = inReplyTo;
+        _flushTimer?.cancel();
+        _flushTimer = Timer(const Duration(milliseconds: 16), _flushChunks);
+        _setWorking(true, replyTo: inReplyTo);
+
       case AgentDone(:final inReplyTo):
         // Finalize whatever text accumulated since the last tool boundary.
+        // Reasoning lands FIRST so the thinking row precedes the answer.
+        _finalizeThinkingSegment();
         final text = _finalizeSegment();
         _clearSteeringLabel(inReplyTo);
         _setWorking(false, preview: text.isEmpty ? null : text);
@@ -549,7 +568,9 @@ class SyncService extends Service {
       case ToolRequest(:final toolCallId, :final tool, :final args):
         // Sequential ordering: close the current text segment as its own row
         // BEFORE the tool, so "narration → command → narration" renders in
-        // order instead of all text landing after the commands.
+        // order instead of all text landing after the commands. Same for the
+        // reasoning segment (plan/73) — thinking lands before the tool too.
+        _finalizeThinkingSegment();
         _finalizeSegment();
         // ignore: discarded_futures
         _upsert(
@@ -762,6 +783,11 @@ class SyncService extends Service {
   List<MessageRecord> _convertHistory(List<SessionHistoryEvent> events) {
     final out = <MessageRecord>[];
     var seq = 0;
+    // Plan/73 — ids must stay unique per replay event: several thinking events
+    // can share one in_reply_to (multiple thinking blocks, or assistant turns
+    // between the same user message); a bare `thinking_<reply>` key would
+    // collapse them onto one row.
+    final thinkingOccurrences = <String, int>{};
     for (final e in events) {
       switch (e) {
         case UserInputEvt(:final id, :final text, :final image):
@@ -841,6 +867,18 @@ class SyncService extends Service {
               role: MsgRole.compaction,
               text: summary,
               tokensBefore: tokensBefore,
+              ts: DateTime.fromMillisecondsSinceEpoch(e.ts),
+            ),
+          );
+        // Plan/73 — reasoning replayed ahead of the assistant text it precedes.
+        case ThinkingEvt(:final inReplyTo, :final text):
+          final k = (thinkingOccurrences[inReplyTo] = (thinkingOccurrences[inReplyTo] ?? 0) + 1)!;
+          out.add(
+            MessageRecord(
+              id: k == 1 ? 'thinking_$inReplyTo' : 'thinking_${inReplyTo}_$k',
+              seq: seq++,
+              role: MsgRole.thinking,
+              text: text,
               ts: DateTime.fromMillisecondsSinceEpoch(e.ts),
             ),
           );
@@ -1082,15 +1120,30 @@ class SyncService extends Service {
   // ---------------------------------------------------------------------------
 
   void _flushChunks() {
-    if (_chunkBuffer.isEmpty) return;
-    final delta = _chunkBuffer.toString();
-    _chunkBuffer.clear();
-    final cur = _streaming;
-    if (cur != null && cur.inReplyTo == _chunkReplyTo) {
-      _emitStreaming(cur.appendDelta(delta));
-    } else {
-      _emitStreaming(StreamingMessage(inReplyTo: _chunkReplyTo, buffer: delta));
+    if (_chunkBuffer.isEmpty && _thinkingBuffer.isEmpty) return;
+    StreamingMessage? cur = _streaming;
+    if (_chunkBuffer.isNotEmpty) {
+      final delta = _chunkBuffer.toString();
+      _chunkBuffer.clear();
+      if (cur != null && cur.inReplyTo == _chunkReplyTo) {
+        cur = cur.appendDelta(delta);
+      } else {
+        cur = StreamingMessage(inReplyTo: _chunkReplyTo, buffer: delta);
+      }
     }
+    if (_thinkingBuffer.isNotEmpty) {
+      final delta = _thinkingBuffer.toString();
+      _thinkingBuffer.clear();
+      if (cur != null && cur.inReplyTo == _thinkingReplyTo) {
+        cur = cur.appendThinking(delta);
+      } else {
+        cur = StreamingMessage(
+          inReplyTo: _thinkingReplyTo,
+          thinkingBuffer: delta,
+        );
+      }
+    }
+    if (cur != null) _emitStreaming(cur);
   }
 
   /// Persist the accumulated streaming text as a standalone assistant row
@@ -1132,11 +1185,53 @@ class SyncService extends Service {
     return text;
   }
 
+  /// Persist the accumulated reasoning as its own `thinking` row (unique id,
+  /// chronological seq) and drop the live thinking buffer. Mirrors
+  /// [_finalizeSegment]: called at every tool boundary AND on agent_done, so
+  /// "thinking → narration → tool → thinking" renders in order. No-op when the
+  /// turn produced no reasoning. Does NOT clear the text cursor — the caller
+  /// finalizes the text right after.
+  void _finalizeThinkingSegment() {
+    // Drain any coalesced delta still sitting in the 16ms buffer.
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    if (_thinkingBuffer.isNotEmpty) {
+      final delta = _thinkingBuffer.toString();
+      _thinkingBuffer.clear();
+      final cur = _streaming;
+      _streaming = (cur != null && cur.inReplyTo == _thinkingReplyTo)
+          ? cur.appendThinking(delta)
+          : StreamingMessage(
+              inReplyTo: _thinkingReplyTo,
+              thinkingBuffer: delta,
+            );
+    }
+    final text = _streaming?.thinkingBuffer ?? '';
+    if (text.isNotEmpty) {
+      final id = 'think_${uuid7()}';
+      // ignore: discarded_futures
+      _upsert(
+        MsgRole.thinking,
+        id,
+        (seq, _) => MessageRecord(
+          id: id,
+          seq: seq,
+          role: MsgRole.thinking,
+          text: text,
+          ts: DateTime.now(),
+        ),
+      );
+    }
+    _thinkingReplyTo = '';
+  }
+
   void _discardStreamingState() {
     _flushTimer?.cancel();
     _flushTimer = null;
     _chunkBuffer.clear();
     _chunkReplyTo = '';
+    _thinkingBuffer.clear();
+    _thinkingReplyTo = '';
     _emitStreaming(null);
   }
 

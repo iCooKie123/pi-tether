@@ -1,5 +1,6 @@
 import 'package:app/domain/session_state.dart';
 import 'package:app/ui/chat/widgets/agent_markdown.dart';
+import 'package:app/ui/chat/widgets/thinking_box.dart';
 import 'package:app/ui/core/themes/themes.dart';
 import 'package:flutter/material.dart';
 
@@ -45,6 +46,9 @@ class _StreamingBubbleState extends State<StreamingBubble>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Plan/73 — live reasoning first, above the answer (same turn).
+          if (widget.streaming.thinkingBuffer.isNotEmpty)
+            ThinkingBox(text: widget.streaming.thinkingBuffer),
           // Render partial markdown live (gpt_markdown tolerates incomplete
           // syntax); not selectable while it's still changing.
           if (hasText) AgentMarkdown(widget.streaming.buffer),

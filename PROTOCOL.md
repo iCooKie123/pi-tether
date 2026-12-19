@@ -315,6 +315,55 @@ aceito nesta fatia por usar imagem comprimida (~150–400 KB). Histórico/
 
 ---
 
+## Thinking (plan/73)
+
+O pi-extension emite o **conteúdo de raciocínio** (thinking) do turn do
+agente — stream ao vivo e replay no histórico — **só pra apps que declararam
+a capacidade**. Apps antigos não recebem nenhuma frame nova: capability é
+**aprendido** (`session_sync.thinking`), não assumido — um `type` desconhecido
+viraria bolha de erro (`unsupported_type`) no app velho.
+
+### Wire
+ClientMessage `session_sync` ganha `thinking?` (declaração por sender):
+
+```jsonc
+{ "type": "session_sync", "id": "sync-1", "limit": 50, "thinking": true }
+```
+
+A extensão memoriza a capacidade por peer a partir do primeiro sync que
+declara; `thinking_chunk` vai só pra esses owners.
+
+ServerMessage `thinking_chunk` — delta de raciocínio do turn corrente,
+mesmo binding de turn do `agent_chunk`:
+
+```jsonc
+{ "type": "thinking_chunk", "in_reply_to": "<turn id>", "delta": "vou ler o arquivo…" }
+```
+
+Evento de histórico `thinking` — replay no `session_sync`, **antes** do
+`agent_message` da mesma mensagem (ordem do content-array do SDK: blocos de
+thinking precedem texto), com o mesmo `in_reply_to`:
+
+```jsonc
+{ "ts": 1782250000000, "type": "thinking", "in_reply_to": "sync_1782250000000", "text": "raciocínio…" }
+```
+
+Emitido só quando o sender pediu `thinking: true` (neste ou num sync
+anterior). Peer sem a flag vê exatamente o histórico de antes.
+
+### Limite de tamanho
+Texto de thinking é truncado a **16 KB** por evento com sufixo
+`… (truncated)`, pra o `session_history` ficar sob o teto de **4 MiB** do
+relay. Deltas ao vivo não têm clamp por chunk (só o gate por capacidade).
+
+### Transporte
+`ct` é Base64 de JSON em claro (não ciphertext/E2E) — o operador do relay
+lê os deltas de raciocínio, igual aos demais frames. Relay inalterado.
+
+Detalhes em `plan/73-thinking-content.md`.
+
+---
+
 ## Mensagem enfileirada durante turn ativo
 
 Fila curta **Pi-side, em memória**, de propriedade do Android: enquanto há turn

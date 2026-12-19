@@ -761,6 +761,204 @@ void main() {
   });
 
   test(
+    'plan/73: thinking chunks coalesce (no DB row while streaming) and the '
+    'thinking row lands BEFORE the assistant text row',
+    () async {
+      final s = await setup();
+      s.ch.push(UserInput(id: 'u1', text: 'go'));
+      await _settle();
+
+      final before = messages(s.epk).length;
+      s.ch.push(ThinkingChunk(inReplyTo: 'u1', delta: 'let me think'));
+      s.ch.push(ThinkingChunk(inReplyTo: 'u1', delta: ' about this'));
+      await _settle();
+      expect(messages(s.epk).length, before, reason: 'no row for a delta (#7)');
+      expect(s.sync.streaming!.thinkingBuffer, 'let me think about this');
+      expect(s.sync.streaming!.buffer, isEmpty);
+
+      s.ch.push(AgentChunk(inReplyTo: 'u1', delta: 'answer'));
+      await _settle();
+      s.ch.push(AgentDone(inReplyTo: 'u1'));
+      await _settle();
+
+      final m = messages(s.epk);
+      expect(
+        m.map((r) => r.role),
+        [MsgRole.user, MsgRole.thinking, MsgRole.assistant],
+        reason: 'reasoning precedes the answer',
+      );
+      expect(m[1].text, 'let me think about this');
+      expect(m[1].id, startsWith('think_'));
+      expect(m[1].toChatMessage(), isA<ThinkingMsg>());
+      expect(m[2].text, 'answer');
+      expect(s.sync.streaming, isNull);
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
+    'plan/73: tool boundary finalizes the thinking segment BEFORE the text '
+    'segment and the tool row',
+    () async {
+      final s = await setup();
+      s.ch.push(UserInput(id: 'u1', text: 'go'));
+      await _settle();
+      s.ch.push(ThinkingChunk(inReplyTo: 'u1', delta: 'why'));
+      s.ch.push(AgentChunk(inReplyTo: 'u1', delta: 'checking'));
+      await _settle();
+      s.ch.push(ToolRequest(toolCallId: 'tc1', tool: 'Read', args: {}));
+      await _settle();
+      s.ch.push(ToolResult(toolCallId: 'tc1', result: {'ok': true}));
+      await _settle();
+      s.ch.push(AgentChunk(inReplyTo: 'u1', delta: 'all done'));
+      await _settle();
+      s.ch.push(AgentDone(inReplyTo: 'u1'));
+      await _settle();
+
+      expect(
+        messages(s.epk).map((r) => r.role),
+        [
+          MsgRole.user,
+          MsgRole.thinking,
+          MsgRole.assistant,
+          MsgRole.tool,
+          MsgRole.assistant,
+        ],
+        reason: 'thinking → narration → tool → narration, in order',
+      );
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
+    'plan/73: cancel/error discard clears the thinking buffer with no row',
+    () async {
+      final s = await setup();
+      s.ch.push(UserInput(id: 'u1', text: 'hi'));
+      await _settle();
+      s.ch.push(ThinkingChunk(inReplyTo: 'u1', delta: 'half a thought'));
+      await _settle();
+      expect(s.sync.streaming!.thinkingBuffer, 'half a thought');
+
+      s.ch.push(Cancelled(inReplyTo: 'cancel-1', targetId: 'u1'));
+      await _settle();
+
+      expect(s.sync.streaming, isNull);
+      expect(s.sync.streaming?.thinkingBuffer ?? '', isEmpty);
+      expect(
+        messages(s.epk).where((r) => r.role == MsgRole.thinking),
+        isEmpty,
+        reason: 'discarded reasoning is never persisted',
+      );
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
+    'plan/73: session switch (clearActiveSession) discards pending thinking '
+    'with no row',
+    () async {
+      final s = await setup();
+      s.ch.push(UserInput(id: 'u1', text: 'go'));
+      await _settle();
+      s.ch.push(ThinkingChunk(inReplyTo: 'u1', delta: 'mid thought'));
+      await _settle();
+      expect(s.sync.streaming!.thinkingBuffer, 'mid thought');
+
+      await s.sync.clearActiveSession();
+      await _settle();
+
+      expect(s.sync.streaming, isNull);
+      expect(
+        messages(s.epk).where((r) => r.role == MsgRole.thinking),
+        isEmpty,
+        reason: 'switch must not persist or bleed the abandoned reasoning',
+      );
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
+    'plan/73: session_sync request declares the thinking capability',
+    () async {
+      final s = await setup();
+      s.sync.requestSync();
+      await _settle();
+
+      final sent = s.ch.sent.whereType<SessionSync>().single;
+      expect(sent.thinking, isTrue);
+      expect(sent.toJson()['thinking'], isTrue);
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
+    'plan/73: a thinking event in session_history reconstructs the thinking '
+    'row ahead of the assistant text on re-sync',
+    () async {
+      final s = await setup();
+      s.ch.push(
+        SessionHistory(
+          inReplyTo: 'sync1',
+          sessionStartedAt: 0,
+          events: const [
+            UserInputEvt(ts: 1, id: 'u1', text: 'hi'),
+            ThinkingEvt(ts: 2, inReplyTo: 'a1', text: 'reasoned'),
+            AgentMessageEvt(ts: 3, inReplyTo: 'a1', text: 'hello'),
+          ],
+          eos: true,
+        ),
+      );
+      await _settle();
+
+      final m = messages(s.epk);
+      expect(m.map((r) => r.role), [
+        MsgRole.user,
+        MsgRole.thinking,
+        MsgRole.assistant,
+      ]);
+      expect(m[1].id, 'thinking_a1');
+      expect(m[1].text, 'reasoned');
+      expect(m[1].toChatMessage(), isA<ThinkingMsg>());
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
+    'plan/73: two thinking events sharing one in_reply_to get distinct ids '
+    '(no row collapse on replay)',
+    () async {
+      final s = await setup();
+      s.ch.push(
+        SessionHistory(
+          inReplyTo: 'sync1',
+          sessionStartedAt: 0,
+          events: const [
+            ThinkingEvt(ts: 2, inReplyTo: 'a1', text: 'first'),
+            AgentMessageEvt(ts: 3, inReplyTo: 'a1', text: 'mid'),
+            ThinkingEvt(ts: 4, inReplyTo: 'a1', text: 'second'),
+            AgentMessageEvt(ts: 5, inReplyTo: 'a1', text: 'end'),
+          ],
+          eos: true,
+        ),
+      );
+      await _settle();
+
+      final thinking = messages(s.epk).where((r) => r.role == MsgRole.thinking);
+      expect(thinking.map((r) => r.id), ['thinking_a1', 'thinking_a1_2']);
+      expect(thinking.map((r) => r.text), ['first', 'second']);
+      s.conn.dispose();
+      s.sync.dispose();
+    },
+  );
+
+  test(
     'clearActiveSession wipes rows, index, and in-memory turn state',
     () async {
       final s = await setup();

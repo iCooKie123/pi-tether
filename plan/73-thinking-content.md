@@ -185,3 +185,21 @@ despite the DoD marking it "aberta"). Stash review found:
 Fork DoD: stash Waves A/B/C + items 1–3 above + `pnpm test && flutter test` green.
 
 (Note: body above this section is the upstream plan, kept in Portuguese verbatim.)
+
+---
+
+## Port resolution (2026-12-19)
+
+Stash ported onto the fork main; review findings disposition:
+
+1. **Dup replay id** — fixed: app replay ids are unique per occurrence
+   (`thinking_<reply>`, then `thinking_<reply>_2…`); unit test in
+   `app/test/data/sync/sync_service_test.dart`.
+2. **Capability sticky** — fixed: `_handleSessionSync` now updates the set per
+   sync (add when `thinking: true`, delete otherwise); unit test in
+   `pi-extension/src/extension.test.ts`.
+3. **Fragile invariant** — `_finalizeThinkingSegment` carries a comment that it
+   must stay paired with `_finalizeSegment` (which nulls `_streaming`).
+4. **Release order** — pi-extension image + npm before/with the app tag; the
+   capability flag is ignored by old extensions, so app-first is safe but
+   dead. Release pipeline tags both from one release — satisfied.

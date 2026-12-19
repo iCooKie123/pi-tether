@@ -3,7 +3,10 @@ import 'package:app/domain/session_state.dart';
 /// Plan/31 — one persisted chat message (row-granular SSOT). Stored in the
 /// per-session `msgs:<epk>:<roomId>` box, keyed by [seq]. Maps to the domain
 /// [ChatMessage] the UI widgets already render.
-enum MsgRole { user, assistant, tool, compaction }
+/// Plan/73 — `thinking` is the reasoning text of an assistant turn. Boxes are
+/// schemaless JSON and [fromJson] falls back to `assistant` for unknown roles,
+/// so old readers degrade to plain assistant text — no migration needed.
+enum MsgRole { user, assistant, tool, compaction, thinking }
 
 class MessageRecord {
   /// Protocol id — the dedupe key (optimistic send ↔ Pi echo share it).
@@ -129,6 +132,8 @@ class MessageRecord {
         );
       case MsgRole.compaction:
         return CompactionMsg(id: id, summary: text, tokensBefore: tokensBefore);
+      case MsgRole.thinking:
+        return ThinkingMsg(id: id, text: text);
     }
   }
 }

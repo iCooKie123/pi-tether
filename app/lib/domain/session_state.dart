@@ -191,6 +191,21 @@ class CompactionMsg extends ChatMessage {
   int get hashCode => Object.hash(id, summary, tokensBefore);
 }
 
+/// Plan/73 — reasoning text of an assistant turn, rendered as a dimmed box
+/// attached to the turn. Content stays visible by default; the collapse state
+/// is ephemeral per-widget UI state (never persisted — see ThinkingBox).
+class ThinkingMsg extends ChatMessage {
+  final String text;
+  const ThinkingMsg({required super.id, required this.text});
+
+  @override
+  bool operator ==(Object other) =>
+      other is ThinkingMsg && other.id == id && other.text == text;
+
+  @override
+  int get hashCode => Object.hash(id, text);
+}
+
 // ---------------------------------------------------------------------------
 // StreamingMessage — accumulated deltas while the assistant is typing
 // ---------------------------------------------------------------------------
@@ -199,17 +214,37 @@ class StreamingMessage {
   final String inReplyTo; // id of the UserMsg being answered
   final String buffer;
 
-  const StreamingMessage({required this.inReplyTo, this.buffer = ''});
+  /// Plan/73 — accumulated reasoning deltas of the SAME turn, rendered above
+  /// the answer while it streams. In-memory only (#7), like [buffer].
+  final String thinkingBuffer;
+
+  const StreamingMessage({
+    required this.inReplyTo,
+    this.buffer = '',
+    this.thinkingBuffer = '',
+  });
 
   StreamingMessage appendDelta(String delta) =>
-      StreamingMessage(inReplyTo: inReplyTo, buffer: buffer + delta);
+      StreamingMessage(
+        inReplyTo: inReplyTo,
+        buffer: buffer + delta,
+        thinkingBuffer: thinkingBuffer,
+      );
+
+  StreamingMessage appendThinking(String delta) =>
+      StreamingMessage(
+        inReplyTo: inReplyTo,
+        buffer: buffer,
+        thinkingBuffer: thinkingBuffer + delta,
+      );
 
   @override
   bool operator ==(Object other) =>
       other is StreamingMessage &&
       other.inReplyTo == inReplyTo &&
-      other.buffer == buffer;
+      other.buffer == buffer &&
+      other.thinkingBuffer == thinkingBuffer;
 
   @override
-  int get hashCode => Object.hash(inReplyTo, buffer);
+  int get hashCode => Object.hash(inReplyTo, buffer, thinkingBuffer);
 }

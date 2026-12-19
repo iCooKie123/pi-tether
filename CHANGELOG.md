@@ -179,6 +179,23 @@ and 27 (see [`plan/`](plan/) directory for design history).
   own bubble as `pending` and promote to `confirmed` when the echo arrives;
   other devices insert the message as `confirmed` directly.
 
+#### Thinking content (plan/73)
+- Pi-extension streams the model's reasoning to paired apps via the new
+  `thinking_chunk` server message (`{ in_reply_to, delta }`, turn binding
+  mirrors `agent_chunk`). Emitted only to peers that declared the
+  capability, so old apps never see an unknown frame type (they would
+  persist it as an `unsupported_type` error bubble).
+- `session_sync` accepts optional `thinking: true` — a per-sender capability
+  declaration learned at the first declaring sync (`_thinkingCapablePeers`);
+  live deltas broadcast only to declaring peers
+  (`_broadcastToThinkingCapable`).
+- `session_sync` replay includes `thinking` history events emitted **before**
+  the `agent_message` they precede (SDK content-array order), same
+  `in_reply_to`. Thinking text is clamped to 16 KB per event with a
+  `… (truncated)` suffix so replayed history stays under the relay's
+  4 MiB frame cap.
+- App-side parsing/render is planned separately (plan/73 Wave C).
+
 ### Changed
 
 #### Relay control-frame deduplication

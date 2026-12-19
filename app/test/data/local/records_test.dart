@@ -38,6 +38,22 @@ void main() {
       expect(msg.image, isNotNull);
     });
 
+    test('MessageRecord (thinking, plan/73) survives roundtrip → ThinkingMsg', () {
+      final r = MessageRecord(
+        id: 'think_abc',
+        seq: 2,
+        role: MsgRole.thinking,
+        text: 'reasoned',
+        ts: DateTime.fromMillisecondsSinceEpoch(1700),
+      );
+      final back = MessageRecord.fromJson(r.toJson());
+      expect(back.id, 'think_abc');
+      expect(back.seq, 2);
+      expect(back.role, MsgRole.thinking);
+      expect(back.text, 'reasoned');
+      expect(back.toChatMessage(), isA<ThinkingMsg>());
+    });
+
     test('MessageRecord (tool) survives roundtrip', () {
       final r = MessageRecord(
         id: 'tc1',

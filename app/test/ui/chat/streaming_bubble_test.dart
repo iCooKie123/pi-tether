@@ -36,4 +36,21 @@ void main() {
     expect(cursor.top, greaterThanOrEqualTo(md.bottom - 0.5));
     expect(cursor.left, closeTo(md.left, 1));
   });
+
+  // Plan/73 — domain contract: the two buffers must not clobber each other.
+  test('appendDelta preserves thinkingBuffer and vice versa (plan/73)', () {
+    const m = StreamingMessage(inReplyTo: 'x');
+    final withThinking = m.appendThinking('why');
+    expect(withThinking.thinkingBuffer, 'why');
+    expect(withThinking.buffer, isEmpty);
+
+    final both = withThinking.appendDelta('answer');
+    expect(both.thinkingBuffer, 'why');
+    expect(both.buffer, 'answer');
+
+    // thinkingBuffer participates in equality (UI diffs on ==).
+    expect(both, isNot(withThinking));
+    expect(both.hashCode, isNot(withThinking.hashCode));
+    expect(withThinking, const StreamingMessage(inReplyTo: 'x', thinkingBuffer: 'why'));
+  });
 }

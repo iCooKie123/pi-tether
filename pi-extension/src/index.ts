@@ -175,6 +175,16 @@ let _relayUrl: string | null = null;  // URL used by current _relay connection
  *     `/pi-tether status` output both derive from this.
  */
 const _activePeers = new Map<string, PlainPeerChannel>();
+/**
+ * Plan/73: app peer ids that declared `session_sync.thinking: true`.
+ * `thinking_chunk` deltas and thinking history events go ONLY to these peers —
+ * an old app would persist every unknown frame type as an error bubble, so
+ * capability must be learned, not assumed. Grows on each declaring sync; cleared
+ * with the peer (detach/idle/relay-close).
+ * shortcut: capability learned at first session_sync, upgrade to pair-time
+ * handshake if a turn ever runs before activation sync.
+ */
+const _thinkingCapablePeers = new Set<string>();
 let _peerShort = "";  // shortid of the most recently attached peer (UX hint only)
 
 const PI_TETHER_RECEIVED_IMAGE_TYPE = "pi-tether:received-image";
@@ -1218,8 +1228,14 @@ export function _hasActivePeerForTest(appPeerIdStd: string): boolean {
  * `session_sync` query, or `pair_ok` answering `pair_request`) must NOT
  * use this — they go to the sender channel directly.
  */
-function _broadcastToActive(msg: ServerMessage): void {
-  for (const ch of _activePeers.values()) {
+function _broadcastToActive(
+  msg: ServerMessage,
+  only?: (appPeerId: string) => boolean,
+): void {
+  for (const [appPeerId, ch] of _activePeers) {
+    // Plan/73: `only` gates a broadcast to a capability subset (e.g.
+    // `_thinkingCapablePeers`) without duplicating the send loop.
+    if (only && !only(appPeerId)) continue;
     try { ch.send(msg); } catch { /* best-effort per channel */ }
   }
 }
@@ -1246,6 +1262,7 @@ function _detachPeerChannel(appPeerId: string): void {
   if (!ch) return;
   try { ch.detach(); } catch { /* best-effort */ }
   _activePeers.delete(appPeerId);
+  _thinkingCapablePeers.delete(appPeerId);  // Plan/73: capability dies with the peer
   if (_peerShort === appPeerId.slice(0, 8)) {
     // Pick a different remaining peer for the UX hint, or clear when none.
     const next = _activePeers.keys().next().value;
@@ -1425,6 +1442,7 @@ function _goIdle(byeReason?: import("./protocol/types.js").ByeReason): void {
     try { ch.detach(); } catch { /* best-effort */ }
   }
   _activePeers.clear();
+  _thinkingCapablePeers.clear();
   _peerShort = "";
   _currentTurnId = null;
   _pendingReceivedImagePreviews.length = 0;
@@ -1485,6 +1503,7 @@ function _onRelayClose(closedRelay: RelayClient): void {
   }
   if (_queuedItems.length > 0) _resetQueuedItems({ broadcast: true });
   _activePeers.clear();
+  _thinkingCapablePeers.clear();
   _peerShort = "";
   _currentTurnId = null;
   _pendingSteers = [];
@@ -2199,6 +2218,13 @@ const extension: ExtensionFactory = (pi: ExtensionAPI): void => {
     const ae = event.assistantMessageEvent;
     if (ae.type === "text_delta") {
       _broadcastToActive({ type: "agent_chunk", in_reply_to: _currentTurnId, delta: ae.delta });
+    } else if (ae.type === "thinking_delta") {
+      // Plan/73: reasoning deltas ONLY to peers that declared
+      // `session_sync.thinking` (see `_thinkingCapablePeers`).
+      _broadcastToActive(
+        { type: "thinking_chunk", in_reply_to: _currentTurnId, delta: ae.delta },
+        (id) => _thinkingCapablePeers.has(id),
+      );
     }
   });
 
@@ -4661,6 +4687,10 @@ function _handleSessionSync(
   msg: Extract<ClientMessage, { type: "session_sync" }>,
 ): void {
   _sendQueuedState(sender);
+  // Plan/73: learn thinking capability on arrival (before the empty-session
+  // early return — declaring still activates even with no history yet).
+  const senderId = _peerIdForChannel(sender);
+  if (senderId !== null && msg.thinking === true) _thinkingCapablePeers.add(senderId);
   if (_sessionStartedAt === null) {
     sender.send({
       type: "session_history",
@@ -4679,7 +4709,12 @@ function _handleSessionSync(
   const requested = msg.limit ?? serverLimit;
   const effectiveLimit = Math.min(requested, serverLimit);  // server clamps
 
-  const allEvents = _mapAgentMessagesToEvents(_messageBuffer);
+  // Plan/73: thinking events replay only for this sender if it declared the
+  // capability (in this sync or an earlier one).
+  const allEvents = _mapAgentMessagesToEvents(
+    _messageBuffer,
+    senderId !== null && _thinkingCapablePeers.has(senderId),
+  );
   const slice = effectiveLimit > 0 ? allEvents.slice(-effectiveLimit) : [];
   const truncated = allEvents.length > effectiveLimit;
 
@@ -4882,6 +4917,16 @@ function _stringArg(args: ToolArgs, keys: string[]): string {
   return "";
 }
 
+/**
+ * Plan/73: reverse-lookup the appPeerId key of a sender channel in
+ * `_activePeers` (senders are keyed by peer id there; the channel itself
+ * keeps its remotePeerId private).
+ */
+function _peerIdForChannel(channel: PlainPeerChannel): string | null {
+  for (const [id, ch] of _activePeers) if (ch === channel) return id;
+  return null;
+}
+
 function _stringifyContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -4939,6 +4984,19 @@ function _imagesFromContent(content: unknown): WireImage[] {
 }
 
 /**
+ * Plan/73 clamp: thinking text is capped per event so a `session_history`
+ * frame stays under the relay's 4 MiB cap (reasoning can run to hundreds of
+ * KB per turn). Suffix marks the truncation for the app.
+ */
+const THINKING_MAX_CHARS = 16 * 1024;
+
+function _truncateThinking(text: string): string {
+  return text.length > THINKING_MAX_CHARS
+    ? text.slice(0, THINKING_MAX_CHARS) + "… (truncated)"
+    : text;
+}
+
+/**
  * Maps SDK AgentMessage[] (UserMessage / AssistantMessage / ToolResultMessage)
  * into the flat SessionHistoryEvent[] shape consumed by the app.
  *
@@ -4949,6 +5007,7 @@ function _imagesFromContent(content: unknown): WireImage[] {
  */
 export function _mapAgentMessagesToEvents(
   messages: BufferMsg[],
+  includeThinking = false,
 ): SessionHistoryEvent[] {
   const events: SessionHistoryEvent[] = [];
   let lastUserId: string | null = null;
@@ -4986,8 +5045,20 @@ export function _mapAgentMessagesToEvents(
         : undefined;
       for (const raw of content) {
         if (!raw || typeof raw !== "object") continue;
-        const block = raw as { type?: string; text?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
-        if (block.type === "text") {
+        const block = raw as { type?: string; text?: unknown; thinking?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
+        if (includeThinking && block.type === "thinking") {
+          // Plan/73: SDK ThinkingContent carries `thinking: string`. Emitted
+          // before the agent_message text of the same message (SDK content-array
+          // order puts thinking first) with the same `in_reply_to`.
+          const text = _truncateThinking(String(block.thinking ?? ""));
+          if (!text) continue;
+          events.push({
+            ts,
+            type: "thinking",
+            in_reply_to: lastUserId ?? `sync_${ts}`,
+            text,
+          });
+        } else if (block.type === "text") {
           const text = String(block.text ?? "");
           if (!text) continue;
           const ev: SessionHistoryEvent = {
