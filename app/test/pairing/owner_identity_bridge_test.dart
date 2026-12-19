@@ -143,6 +143,22 @@ void main() {
       expect(result, isA<SyncUnavailableResult>());
       expect(bridge.currentOwnerPk, isNull);
     });
+
+    test(
+        'boot does NOT mint a fresh identity when load throws '
+        'PlatformFailure — a silent regen orphans every paired PC', () async {
+      final store = _ThrowingStore();
+      final bridge = OwnerIdentityBridge(
+        store,
+        PairingStorage(_FakeSecureStorage()),
+      );
+
+      final result = await bridge.boot();
+
+      expect(result, isA<SyncUnavailableResult>());
+      expect(bridge.currentOwnerPk, isNull);
+      expect(store.saved, isFalse);
+    });
   });
 
   group('OwnerIdentityBridge.startWatching — initial emit race fix', () {
@@ -241,4 +257,26 @@ void main() {
       expect(resets, 0);
     });
   });
+}
+
+class _ThrowingStore implements OwnerIdentityStore {
+  bool saved = false;
+
+  @override
+  Future<OwnerIdentity?> load() async =>
+      throw IdentityStoreError.platform('corrupt', 'fixture');
+
+  @override
+  Future<void> save(OwnerIdentity identity) async {
+    saved = true;
+  }
+
+  @override
+  Stream<OwnerIdentity> watch() => const Stream.empty();
+
+  @override
+  Future<void> delete() async {}
+
+  @override
+  Future<bool> isSyncAvailable() async => true;
 }

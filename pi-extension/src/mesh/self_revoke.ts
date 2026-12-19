@@ -395,12 +395,14 @@ export class SelfRevoke {
     }
 
     const previousVersion = this.lastSeenVersion.get(slot.canonicalOwnerPubkey);
-    // An empty roster on top of a known pairing is an owner boot race or
-    // storage reset, not a deliberate removal: keep the slot paired-but-
-    // inactive instead of revoking. A deliberate last-peer revoke in the
-    // owner settings looks identical; accepted trade-off (user decision
-    // 2026-12-19).
-    if (header.members.length === 0 && previousVersion !== undefined) {
+    // An empty roster on a slot we hold in storage is an owner boot race
+    // or storage reset, not a deliberate removal: keep the slot paired-
+    // but-inactive instead of revoking. Slot existence (snapshot-derived,
+    // survives restarts) is the "known pairing" signal — lastSeenVersion
+    // is process-local and must NOT gate this (0.1.4 restart hole).
+    // A deliberate last-peer revoke in the owner settings looks identical;
+    // accepted trade-off (user decision 2026-12-19).
+    if (header.members.length === 0) {
       this.lastSeenVersion.set(slot.canonicalOwnerPubkey, header.version);
       this.membershipByOwner.set(slot.canonicalOwnerPubkey, membership);
       this.log.info(

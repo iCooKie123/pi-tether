@@ -187,8 +187,9 @@ describe("SelfRevoke canonical Owner state", () => {
     ]);
     const conditionalRemovePeer = vi.fn().mockResolvedValue({ outcome: "not_found" });
     const onRevoke = vi.fn();
+    const other = generateEd25519Keypair();
     const get = vi.fn()
-      .mockResolvedValueOnce(makeEnvelope(owner, 1, []))
+      .mockResolvedValueOnce(makeEnvelope(owner, 1, [{ remoteEpk: standardKey(other) }]))
       .mockResolvedValueOnce(null);
     const revoker = new SelfRevoke({
       client: client(get),
@@ -776,9 +777,10 @@ describe("SelfRevoke pairing grace window", () => {
     try {
       const owner = generateEd25519Keypair();
       const self = generateEd25519Keypair();
+      const other = generateEd25519Keypair();
       const revoked: string[] = [];
       const revoker = new SelfRevoke({
-        client: client(vi.fn().mockResolvedValue(makeEnvelope(owner, 1, []))),
+        client: client(vi.fn().mockResolvedValue(makeEnvelope(owner, 1, [{ remoteEpk: standardKey(other) }]))),
         storage: storage(vi.fn().mockResolvedValue([standardKey(owner)])),
         myPubkey: self.publicKey,
         graceMs: 60_000,
@@ -817,6 +819,26 @@ describe("SelfRevoke empty-roster envelope", () => {
     });
 
     await revoker.checkOnce();
+    await revoker.checkOnce();
+    expect(revoked).toHaveLength(0);
+  });
+
+  test("empty roster as the FIRST envelope after a process restart parks too (slot known from storage)", async () => {
+    const owner = generateEd25519Keypair();
+    const self = generateEd25519Keypair();
+    const revoked: string[] = [];
+    const storageFactory = () => storage(vi.fn().mockResolvedValue([standardKey(owner)]));
+    // Simulate a fresh PC process: new SelfRevoke instance, no process-local
+    // lastSeenVersion, paired owners come only from the storage snapshot.
+    const revoker = new SelfRevoke({
+      client: client(vi.fn().mockResolvedValue(makeEnvelope(owner, 7, []))),
+      storage: storageFactory(),
+      myPubkey: self.publicKey,
+      graceMs: 0,
+      onRevoke: (rawOwnerPubkey) => { revoked.push(rawOwnerPubkey); },
+      log: defaultLog(),
+    });
+
     await revoker.checkOnce();
     expect(revoked).toHaveLength(0);
   });

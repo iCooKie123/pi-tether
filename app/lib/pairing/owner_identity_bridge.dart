@@ -79,7 +79,12 @@ class OwnerIdentityBridge extends ChangeNotifier {
     } on SyncUnavailable {
       return const SyncUnavailableResult();
     } on IdentityStoreError {
-      // Load failed — fall through and generate a fresh identity.
+      // PlatformFailure / corrupt store — the package docs say treat as
+      // fatal. Regenerating here would silently mint a fresh Owner key
+      // while the relay and every paired PC still points at the old one:
+      // the observed "Revoked by Owner" PWA loop. Gate like
+      // SyncUnavailable; the router sends this to the sync-required page.
+      return const SyncUnavailableResult();
     }
 
     try {
