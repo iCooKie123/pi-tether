@@ -769,3 +769,32 @@ describe("SelfRevoke failure isolation", () => {
     expect(onTopologyChanged.mock.calls[0]![0].siblings).toEqual([]);
   });
 });
+
+describe("SelfRevoke pairing grace window", () => {
+  test("stale owner envelope cannot revoke a fresh pairing during grace", async () => {
+    vi.useFakeTimers();
+    try {
+      const owner = generateEd25519Keypair();
+      const self = generateEd25519Keypair();
+      const revoked: string[] = [];
+      const revoker = new SelfRevoke({
+        client: client(vi.fn().mockResolvedValue(makeEnvelope(owner, 1, []))),
+        storage: storage(vi.fn().mockResolvedValue([standardKey(owner)])),
+        myPubkey: self.publicKey,
+        graceMs: 60_000,
+        onRevoke: (rawOwnerPubkey) => { revoked.push(rawOwnerPubkey); },
+        log: defaultLog(),
+      });
+
+      revoker.invalidateStorageAuthority();
+      await revoker.checkOnce();
+      expect(revoked).toHaveLength(0);
+
+      vi.advanceTimersByTime(60_001);
+      await revoker.checkOnce();
+      expect(revoked).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

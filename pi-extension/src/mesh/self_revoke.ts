@@ -42,6 +42,10 @@ export interface SelfRevokeOptions {
   /** This Pi's long-term Ed25519 pubkey, raw 32 bytes. */
   myPubkey: Uint8Array;
   intervalMs?: number;
+  /** Suppresses revocations for this long after a same-process pairing
+   * mutation: the Owner's republish may not have reached the relay yet, and
+   * the pre-repair envelope must not revoke the fresh pairing. */
+  graceMs?: number;
   /** Raw storage handle first; canonical runtime Owner identity second. */
   onRevoke?: (
     rawOwnerPubkey: string,
@@ -128,6 +132,8 @@ export class SelfRevoke {
   private readonly storage: SelfRevokeStorage;
   private readonly myPubkey: Uint8Array;
   private readonly intervalMs: number;
+  private readonly graceMs: number;
+  private lastMutationAt = 0;
   private readonly onRevoke?: SelfRevokeOptions["onRevoke"];
   private readonly onAuthoritativeOwners?: SelfRevokeOptions["onAuthoritativeOwners"];
   private readonly onTopologyChanged?: SelfRevokeOptions["onTopologyChanged"];
@@ -152,6 +158,7 @@ export class SelfRevoke {
     this.myPubkey = new Uint8Array(opts.myPubkey);
     encodeEd25519PublicKey(this.myPubkey, "self public key");
     this.intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
+    this.graceMs = opts.graceMs ?? 90_000;
     this.onRevoke = opts.onRevoke;
     this.onAuthoritativeOwners = opts.onAuthoritativeOwners;
     this.onTopologyChanged = opts.onTopologyChanged;
@@ -181,6 +188,7 @@ export class SelfRevoke {
   /** Called before a same-process pairing mutation enters the storage lane. */
   invalidateStorageAuthority(): void {
     this.lifecycleGeneration += 1;
+    this.lastMutationAt = Date.now();
   }
 
   /** Schedules one post-mutation authoritative sweep after any stale sweep exits. */
@@ -314,6 +322,14 @@ export class SelfRevoke {
   }
 
   private async _checkOwnerSlot(slot: OwnerSlot, generation: number): Promise<boolean> {
+    // A pairing mutation just landed; the Owner's replacement envelope may
+    // still be in flight, so the previous (stale) envelope must not revoke it.
+    if (Date.now() - this.lastMutationAt < this.graceMs) {
+      this.log.info(
+        `[mesh] event=self_revoke_grace_skip owner_fp=${slot.fingerprint}`,
+      );
+      return false;
+    }
     const since = this.lastSeenVersion.get(slot.canonicalOwnerPubkey);
     const hash = createHash("sha256").update(slot.ownerPk).digest("hex");
     let envelope;
