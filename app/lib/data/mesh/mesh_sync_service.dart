@@ -35,6 +35,9 @@ class MeshSyncService extends ChangeNotifier {
   /// avoid stampeding the relay; the queued change is picked up by
   /// the next fetch loop instead.
   bool _publishing = false;
+  /// Set when a mutation lands while a publish is in flight; the publish
+  /// queues a follow-up instead of dropping the change.
+  bool _republishPending = false;
 
   Timer? _pollTimer;
   bool _disposed = false;
@@ -170,7 +173,10 @@ class MeshSyncService extends ChangeNotifier {
   /// default `false` so the safety net still protects against races.
   Future<MeshPublishResult> publish({bool allowEmpty = false}) async {
     if (_publishing) {
-      return const MeshPublishFailure('already in flight');
+      // A mutation landed mid-publish: queue it instead of dropping, so the
+      // replacement membership always reaches the relay (pairing-flap fix).
+      _republishPending = true;
+      return const MeshPublishFailure('queued');
     }
     final pk = _ownerBridge.currentOwnerPk;
     if (pk == null) {
@@ -185,6 +191,10 @@ class MeshSyncService extends ChangeNotifier {
       );
     } finally {
       _publishing = false;
+      if (_republishPending && !_disposed) {
+        _republishPending = false;
+        await publish(allowEmpty: allowEmpty);
+      }
     }
   }
 
