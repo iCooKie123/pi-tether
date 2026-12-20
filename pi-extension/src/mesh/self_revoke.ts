@@ -221,6 +221,7 @@ export class SelfRevoke {
     if (!this._hasAuthority(generation)) return;
 
     const slots = this._canonicalOwnerSlots(snapshot);
+    this.log.info(`[mesh] event=sweep_start owner_slots=${slots.length}`);
     if (this.onAuthoritativeOwners) {
       if (!this._hasAuthority(generation)) return;
       try {
@@ -385,6 +386,9 @@ export class SelfRevoke {
     const selfPubkey = encodeEd25519PublicKey(this.myPubkey);
     const stillMember = membership.members.some((member) => member.pcPubkey === selfPubkey);
     if (!this._hasAuthority(generation)) return false;
+    this.log.info(
+      `[mesh] event=owner_envelope_fetched owner_fp=${slot.fingerprint} version=${header.version} member_count=${header.members.length} self_present=${stillMember}`,
+    );
 
     if (stillMember) {
       // A newer self-including envelope supersedes any older pending revoke.

@@ -3128,7 +3128,15 @@ async function _cmdStart(ctx: Pick<ExtensionContext, "ui" | "cwd">): Promise<voi
         _selfRevokeTopologyReadyEpoch = producerEpoch;
         _attachBridgeIfReady();
       },
-      log: { info: () => {}, warn: () => {}, error: () => {} },
+      // Debug-only mesh logging: production stays silent unless the
+      // operator explicitly sets PI_TETHER_MESH_DEBUG=1.
+      log: process.env.PI_TETHER_MESH_DEBUG === "1"
+        ? {
+            info: (msg: string) => console.error(`[pi-tether] ${msg}`),
+            warn: (msg: string) => console.error(`[pi-tether] ${msg}`),
+            error: (msg: string) => console.error(`[pi-tether] ${msg}`),
+          }
+        : { info: () => {}, warn: () => {}, error: () => {} },
     });
     _selfRevoke = producer;
     producer.start();

@@ -8,14 +8,28 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use tracing::warn;
+use std::sync::OnceLock;
+use tracing::{debug, warn};
 
 use super::store::{MeshStore, StoreError};
-use super::types::{GetQuery, GetResponse, MeshEnvelopeWire, PostResponse};
+use super::types::{GetQuery, GetResponse, MeshEnvelopeWire, MeshHeader, PostResponse};
 use super::verify::{VerifyError, decode_wire, owner_pk_hash, verify_envelope};
 
 /// 500 KB cap on `POST /mesh/:hash` bodies (decision Q4 of plan 24).
 pub const MAX_BODY_BYTES: usize = 500 * 1024;
+
+/// Env var that enables per-envelope debug logs (`PITETHER_DEBUG_ENVELOPES=1`).
+/// Read **once** and memoized, same convention as
+/// `protocol::outer::max_ct_bytes` — operators enable it at relay startup.
+pub fn debug_envelopes_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("PITETHER_DEBUG_ENVELOPES").ok().as_deref() == Some("1"))
+}
+
+/// First 8 hex chars of an owner_pk_hash — the fingerprint prefix shown in logs.
+fn owner_fp_prefix(hash: &str) -> String {
+    hash.chars().take(8).collect()
+}
 
 /// Error variants surfaced to clients. Each maps to a specific HTTP status.
 #[derive(Debug)]
@@ -82,6 +96,15 @@ pub async fn post_mesh(
         .unwrap_or_default()
         .as_millis() as i64;
 
+    if debug_envelopes_enabled() {
+        debug!(
+            owner_fp = %owner_fp_prefix(&computed_hash),
+            version = verified.header.version,
+            member_count = verified.header.members.len(),
+            "mesh envelope put"
+        );
+    }
+
     match store.upsert(
         &computed_hash,
         &verified.owner_pk,
@@ -115,6 +138,18 @@ pub async fn get_mesh(
         Ok(None) => return Err(MeshHttpError::NotFound),
         Err(e) => return Err(MeshHttpError::Internal(e.to_string())),
     };
+
+    if debug_envelopes_enabled() {
+        // Member count requires re-parsing the stored blob; only done when the
+        // debug flag is on, so the normal path stays allocation-free.
+        let member_count = serde_json::from_slice::<MeshHeader>(&rec.blob).map(|h| h.members.len());
+        debug!(
+            owner_fp = %owner_fp_prefix(&hash),
+            version = rec.version,
+            member_count = ?member_count,
+            "mesh envelope get"
+        );
+    }
 
     if let Some(since) = q.since
         && rec.version <= since
