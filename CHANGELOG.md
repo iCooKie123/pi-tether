@@ -34,12 +34,74 @@ legacy tags were wiped.
 
 ---
 
+## [0.5.0] — relay — 2026-12-23
+
+### Added
+
+- Web push notifications (RFC 8291): subscription management endpoints and
+  offline-destination notifications — the relay delivers push payloads when a
+  destination Pi/app is not connected (`7d7d32f`).
+- Distinct web-push notification kinds with per-kind tags (`c7bbf2b`).
+
+### Fixed
+
+- Mesh JSON deserialization guarded against deep-nesting stack overflow
+  (security, code-scanning alert) (`8815c13`).
+- Push module build + test fallout (`a1b422c`); clippy 1.100 lints in push
+  module (`b3abcc5`).
+
+### Tests
+
+- E2E push notification flow spec + mock push recorder (`99fa15e`).
+
+---
+
+## [0.1.7] — pi-extension (npm `pi-tether`) — 2026-12-23
+
+### Fixed
+
+- Pending headless `ask_user` prompts are now replayed on `session_sync`
+  (BUG B: a prompt issued while the app was disconnected was lost) (`3398c7e`).
+- Live thinking stream survives a mid-turn app reconnect (`069f1ec`).
+
+### Removed
+
+- Genuinely dead exports found by ts-prune (`0104c57`).
+
+---
+
+## [0.1.3+3] — app — 2026-12-23
+
+### Added
+
+- PWA push client: custom service worker, subscribe flow, `piTetherPush` hook
+  (`9cceebf`); notification settings UI.
+
+### Fixed
+
+- Image attach on web — bytes-based compress seam (`21ea0fd`).
+- Dropped unnecessary non-null asserts on pushManager interop (`7ed79b4`).
+
+### Chores
+
+- E2E push notification flow spec + mock push recorder (`99fa15e`).
+- `protocol.dart` split into per-section part files (`63a49f8`); unused
+  `cupertino_icons` dep dropped (`8d55285`); dead Dart types deleted,
+  grep-verified (`5f66910`).
+
+---
+
 ## [Unreleased] — PC mesh foundation
 
 This release consolidates the work that turned Remote Pi from "phone controls
 one Pi" into a **mesh of coding agents** running on multiple machines, with
 the phone acting purely as the initial authenticator. Covers plans 23, 24, 25,
 and 27 (see [`plan/`](plan/) directory for design history).
+
+> **Audit note (release 2026-12-23):** this section describes upstream work
+> inherited by the fork before versioned tags were wiped — it is accurate but
+> was never shipped under a fork tag. Retained as historical record; the
+> per-tag entries below (0.1.0+) are the fork's own releases.
 
 ### Added
 

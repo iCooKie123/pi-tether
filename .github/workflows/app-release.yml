@@ -121,6 +121,76 @@ jobs:
             > out/latest.json
           cat out/latest.json
 
+      - name: Publica artefatos (para o job web)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: out/
+
+  web:
+    name: PWA (web)
+    needs: android
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: app } }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build web (PWA)
+        # O VAPID public key é buscado em runtime pelo relay (GET /push/vapid,
+        # app/lib/data/push/push_notifications_web.dart) — não há dart-define.
+        # Chaves reais (VAPID private keys) vivem na config de deploy do relay.
+        run: |
+          flutter pub get
+          flutter build web --release
+
+      - name: Zip + SHA256SUMS + latest.json (Android + web)
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          mkdir -p out
+          (cd build/web && zip -qr "$GITHUB_WORKSPACE/app/out/pitether-web-${VERSION}.zip" .)
+          gh release download "$RELEASE_TAG" --pattern 'PiTether.apk' --dir out --clobber
+          cd out
+          sha256sum PiTether.apk pitether-web-${VERSION}.zip > SHA256SUMS
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          jq -n --arg version "$VERSION" --arg date "$(date -u +%F)" \
+            --arg notes "Pi Tether (app) ${VERSION}" \
+            --arg apk_url "$BASE/PiTether.apk" \
+            --arg apk_sha "$(sha256sum PiTether.apk | cut -d' ' -f1)" \
+            --arg apk_size "$(stat -c%s PiTether.apk)" \
+            --arg web_url "$BASE/pitether-web-${VERSION}.zip" \
+            --arg web_sha "$(sha256sum pitether-web-${VERSION}.zip | cut -d' ' -f1)" \
+            --arg web_size "$(stat -c%s pitether-web-${VERSION}.zip)" \
+            '{version:$version, date:$date, notes:$notes, artifacts:[
+               {platform:"android", arch:"universal", format:"apk",
+                url:$apk_url, sha256:$apk_sha, size:$apk_size},
+               {platform:"web", arch:"universal", format:"zip",
+                url:$web_url, sha256:$web_sha, size:$web_size}]}' \
+            > latest.json
+          cat latest.json
+
+      - name: Publica na GitHub Release (clobber)
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            out/pitether-web-*.zip out/SHA256SUMS out/latest.json --clobber
+
+      - name: Resumo
+        run: |
+          {
+            echo "## Pi Tether PWA — zip publicado"
+            echo ""
+            echo "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Cria (ou atualiza) a GitHub Release
         run: |
           VERSION="${{ steps.v.outputs.version }}"
