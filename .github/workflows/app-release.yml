@@ -129,7 +129,10 @@ jobs:
 
   web:
     name: PWA (web)
+    # Corre mesmo se o job Android falhar (ex.: secret de keystore ausente) —
+    # o zip PWA é independente do APK.
     needs: android
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     defaults: { run: { working-directory: app } }
     env:
@@ -158,30 +161,59 @@ jobs:
           VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
           mkdir -p out
           (cd build/web && zip -qr "$GITHUB_WORKSPACE/app/out/pitether-web-${VERSION}.zip" .)
-          gh release download "$RELEASE_TAG" --pattern 'PiTether.apk' --dir out --clobber
+          # APK pode não existir se o job android falhou (keystore/secret).
+          if gh release download "$RELEASE_TAG" --pattern 'PiTether.apk' --dir out --clobber 2>/dev/null && [ -f out/PiTether.apk ]; then
+            HAVE_APK=1
+          fi
           cd out
-          sha256sum PiTether.apk pitether-web-${VERSION}.zip > SHA256SUMS
-          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
-          jq -n --arg version "$VERSION" --arg date "$(date -u +%F)" \
-            --arg notes "Pi Tether (app) ${VERSION}" \
-            --arg apk_url "$BASE/PiTether.apk" \
-            --arg apk_sha "$(sha256sum PiTether.apk | cut -d' ' -f1)" \
-            --arg apk_size "$(stat -c%s PiTether.apk)" \
-            --arg web_url "$BASE/pitether-web-${VERSION}.zip" \
-            --arg web_sha "$(sha256sum pitether-web-${VERSION}.zip | cut -d' ' -f1)" \
-            --arg web_size "$(stat -c%s pitether-web-${VERSION}.zip)" \
-            '{version:$version, date:$date, notes:$notes, artifacts:[
-               {platform:"android", arch:"universal", format:"apk",
-                url:$apk_url, sha256:$apk_sha, size:$apk_size},
-               {platform:"web", arch:"universal", format:"zip",
-                url:$web_url, sha256:$web_sha, size:$web_size}]}' \
-            > latest.json
+          if [ "${HAVE_APK:-}" = "1" ]; then
+            sha256sum PiTether.apk pitether-web-${VERSION}.zip > SHA256SUMS
+            BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+            jq -n --arg version "$VERSION" --arg date "$(date -u +%F)" \
+              --arg notes "Pi Tether (app) ${VERSION}" \
+              --arg apk_url "$BASE/PiTether.apk" \
+              --arg apk_sha "$(sha256sum PiTether.apk | cut -d' ' -f1)" \
+              --arg apk_size "$(stat -c%s PiTether.apk)" \
+              --arg web_url "$BASE/pitether-web-${VERSION}.zip" \
+              --arg web_sha "$(sha256sum pitether-web-${VERSION}.zip | cut -d' ' -f1)" \
+              --arg web_size "$(stat -c%s pitether-web-${VERSION}.zip)" \
+              '{version:$version, date:$date, notes:$notes, artifacts:[
+                 {platform:"android", arch:"universal", format:"apk",
+                  url:$apk_url, sha256:$apk_sha, size:$apk_size},
+                 {platform:"web", arch:"universal", format:"zip",
+                  url:$web_url, sha256:$web_sha, size:$web_size}]}' \
+              > latest.json
+          else
+            # android falhou (sem APK) — manifest só com o artefato web.
+            sha256sum pitether-web-${VERSION}.zip > SHA256SUMS
+            BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+            jq -n --arg version "$VERSION" --arg date "$(date -u +%F)" \
+              --arg notes "Pi Tether (app) ${VERSION}" \
+              --arg web_url "$BASE/pitether-web-${VERSION}.zip" \
+              --arg web_sha "$(sha256sum pitether-web-${VERSION}.zip | cut -d' ' -f1)" \
+              --arg web_size "$(stat -c%s pitether-web-${VERSION}.zip)" \
+              '{version:$version, date:$date, notes:$notes, artifacts:[
+                 {platform:"web", arch:"universal", format:"zip",
+                  url:$web_url, sha256:$web_sha, size:$web_size}]}' \
+              > latest.json
+          fi
           cat latest.json
 
       - name: Publica na GitHub Release (clobber)
         run: |
-          gh release upload "$RELEASE_TAG" \
-            out/pitether-web-*.zip out/SHA256SUMS out/latest.json --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              out/pitether-web-*.zip out/SHA256SUMS out/latest.json --clobber
+          else
+            # android falhou antes de criar a release — cria só com o zip web.
+            NOTES_FILE=$(mktemp)
+            echo "PWA (web) — artefato web da release ${RELEASE_TAG}. APK indisponível (job android falhou)." > "$NOTES_FILE"
+            gh release create "$RELEASE_TAG" \
+              out/pitether-web-*.zip out/SHA256SUMS out/latest.json \
+              --title "Pi Tether (app) $(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)" \
+              --notes-file "$NOTES_FILE" \
+              --latest=false
+          fi
 
       - name: Resumo
         run: |
