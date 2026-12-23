@@ -38,7 +38,7 @@ const PI_ASK_SUBMIT_RESULT = "@eko24ive/pi-ask:submit-result";
 /** Drop a flow from `activeFlows` if pi-ask never resolves it (e.g. a flow
  *  disposed on session_shutdown — pi-ask does not emit `completed` for those).
  *  Bounds memory; generous vs. a human answer time. */
-const FLOW_TTL_MS = 10 * 60 * 1000;
+const FLOW_TTL_MS = 30 * 60 * 1000;
 export { FLOW_TTL_MS };
 
 /** Minimal view of `pi.events` this bridge needs. */
@@ -67,6 +67,12 @@ export interface ExtensionUiBridge {
    * closed.
    */
   pendingRequests(): ServerMessage[];
+  /**
+   * Restart every pending flow's TTL clock. Called when `session_sync`
+   * replays the flows to a connecting owner — an owner that was away for
+   * longer than the TTL should get the question, not an expiry notice.
+   */
+  rearmPendingTtl(): void;
   /** Drop all subscriptions + state (best-effort teardown). */
   dispose(): void;
 }
@@ -289,6 +295,9 @@ export function createExtensionUiBridge(
     // than one renders them oldest-first. pi-ask resolves one flow at a time in
     // practice, so this is a defensive detail rather than a live case.
     pendingRequests: () => [...activeFlows.values()].map(requestForFlow),
+    rearmPendingTtl() {
+      for (const flowId of activeFlows.keys()) armFlowTtl(flowId);
+    },
     dispose() {
       unsubStarted();
       unsubCompleted();

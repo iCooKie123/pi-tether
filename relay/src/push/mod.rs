@@ -172,6 +172,9 @@ pub fn spawn_notify(
             }
         };
         if subs.is_empty() {
+            // Silent drop used to leave no trace — log it so a "no push"
+            // field report can be told apart from a send failure.
+            tracing::info!("push: no subscriptions for peer {dest_peer}, frame dropped");
             return;
         }
         let json = payload.to_json();
@@ -325,6 +328,37 @@ mod tests {
         let p = notify(serde_json::json!({"type": "brand_new_thing"}));
         assert_eq!(p.body, DEFAULT_BODY);
         assert_eq!(p.tag, "peer:p1:brand_new_thing");
+    }
+
+    /// Zero-subscription path: `spawn_notify` must drop the frame without
+    /// attempting any send (and without panicking).
+    #[tokio::test]
+    async fn spawn_notify_zero_subscriptions_drops_without_send() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingSender(AtomicUsize);
+        impl PushSender for CountingSender {
+            fn send<'a>(
+                &'a self,
+                _sub: &'a store::PushSubscription,
+                _payload: &'a serde_json::Value,
+            ) -> futures_util::future::BoxFuture<'a, Result<(), String>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let store = Arc::new(store::PushStore::open_in_memory().unwrap());
+        let sender = Arc::new(CountingSender(AtomicUsize::new(0)));
+        spawn_notify(
+            store,
+            sender.clone(),
+            "peer-no-subs".to_string(),
+            PushPayload { title: "t".into(), body: "b".into(), tag: "g".into() },
+        );
+        // Let the spawned task run to completion before asserting.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(sender.0.load(Ordering::SeqCst), 0, "no send may be attempted");
     }
 
     /// 404/410 → delete the stored row; 403 (and everything else) keeps it.

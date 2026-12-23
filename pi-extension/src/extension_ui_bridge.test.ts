@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createExtensionUiBridge } from "./extension_ui_bridge.js";
+import { createExtensionUiBridge, FLOW_TTL_MS } from "./extension_ui_bridge.js";
 import type { ExtensionUiResponseWire, ServerMessage } from "./protocol/types.js";
 
 // ── Fake pi.events bus ──────────────────────────────────────────────────────
@@ -403,7 +403,7 @@ describe("extension_ui_bridge", () => {
       const bridge = createExtensionUiBridge(fakePi(bus), () => {})!;
 
       bus.emit("@eko24ive/pi-ask:started", singleQuestionFlow());
-      vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+      vi.advanceTimersByTime(FLOW_TTL_MS + 1);
 
       expect(bridge.pendingRequests()).toEqual([]);
       vi.useRealTimers();
@@ -458,7 +458,7 @@ describe("extension_ui_bridge", () => {
       bus.emit("@eko24ive/pi-ask:started", singleQuestionFlow());
       sent.length = 0;
 
-      vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+      vi.advanceTimersByTime(FLOW_TTL_MS + 1);
 
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({
@@ -483,9 +483,30 @@ describe("extension_ui_bridge", () => {
       bus.emit("@eko24ive/pi-ask:completed", { version: 1, flowId: "tool:tc_1" });
       sent.length = 0;
 
-      vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+      vi.advanceTimersByTime(FLOW_TTL_MS + 1);
 
       expect(sent).toHaveLength(0);
+    });
+
+    it("replay re-arms the TTL: flow at T+29min survives past the original window", () => {
+      vi.useFakeTimers();
+      const bus = fakeBus();
+      const bridge = createExtensionUiBridge(fakePi(bus), () => {})!;
+
+      bus.emit("@eko24ive/pi-ask:started", singleQuestionFlow());
+      // Owner away near the old 10-minute TTL; on reconnect session_sync
+      // replays (pendingRequests) and re-arms the clock.
+      vi.advanceTimersByTime(29 * 60 * 1000);
+      bridge.pendingRequests();
+      bridge.rearmPendingTtl();
+
+      // Past the ORIGINAL 10-minute window — still alive.
+      vi.advanceTimersByTime(11 * 60 * 1000);
+      expect(bridge.pendingRequests()).toHaveLength(1);
+
+      // Expires FLOW_TTL_MS after the LAST replay, not the original open.
+      vi.advanceTimersByTime(FLOW_TTL_MS + 1);
+      expect(bridge.pendingRequests()).toEqual([]);
     });
   });
 });

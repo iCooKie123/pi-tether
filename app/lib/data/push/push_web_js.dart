@@ -108,3 +108,22 @@ String? subscriptionKey(JSObject subscription, String name) {
   if (buf == null) return null;
   return b64urlBytes(Uint8List.view(buf.toDart));
 }
+
+/// `subscription.options.applicationServerKey` → raw bytes, or null
+/// when absent (used to detect a rotated VAPID key).
+Uint8List? subscriptionServerKey(JSObject subscription) {
+  final options = subscription.getProperty<JSObject?>('options'.toJS);
+  if (options == null) return null;
+  final buf =
+      options.getProperty<JSArrayBuffer?>('applicationServerKey'.toJS);
+  if (buf == null) return null;
+  return Uint8List.view(buf.toDart);
+}
+
+/// `console.warn` — used by the PWA push self-heal path so restore
+/// outcomes are visible in the browser console.
+@JS('console')
+external JSObject get _consoleJs;
+
+void warn(String message) =>
+    _consoleJs.callMethod('warn'.toJS, message.toJS);

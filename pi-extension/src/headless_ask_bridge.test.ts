@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHeadlessAskBridge } from "./headless_ask_bridge.js";
+import { FLOW_TTL_MS } from "./extension_ui_bridge.js";
 import type { ServerMessage } from "./protocol/types.js";
 
 // ── Fakes ───────────────────────────────────────────────────────────────────
@@ -148,5 +149,33 @@ describe("headless ask bridge", () => {
   it("respond returns false for unknown ids", () => {
     const { bridge } = setup();
     expect(bridge?.respond({ id: "nope" } as never)).toBe(false);
+  });
+
+  describe("flow TTL", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("rearmPendingTtl restarts the clock: flow survives past the original window", async () => {
+      vi.useFakeTimers();
+      const { pi, bridge } = setup();
+      const call = pi.fireAwait("tool_call", askEvent(), { mode: "rpc" });
+      await Promise.resolve();
+      expect(bridge?.pendingRequests()).toHaveLength(1);
+
+      // Owner away near the old 10-minute TTL; reconnect replays + re-arms.
+      vi.advanceTimersByTime(29 * 60 * 1000);
+      bridge?.pendingRequests();
+      bridge?.rearmPendingTtl();
+
+      // Past the ORIGINAL 10-minute window — still pending.
+      vi.advanceTimersByTime(11 * 60 * 1000);
+      expect(bridge?.pendingRequests()).toHaveLength(1);
+
+      // Expires FLOW_TTL_MS after the LAST replay.
+      vi.advanceTimersByTime(FLOW_TTL_MS + 1);
+      await vi.waitFor(() => expect(bridge?.pendingRequests()).toHaveLength(0));
+      expect(await call).toBeUndefined(); // settled as "no answer"
+    });
   });
 });

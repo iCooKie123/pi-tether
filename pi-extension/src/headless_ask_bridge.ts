@@ -45,6 +45,8 @@ interface PendingFlow {
   title: string | null;
   questions: AskQuestionWire[];
   settle: (parsed: ParsedResponse | null) => void;
+  /** TTL timer handle — mutable so `rearmPendingTtl` can restart the clock. */
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 export interface HeadlessAskBridge {
@@ -56,6 +58,8 @@ export interface HeadlessAskBridge {
    * ExtensionUiBridge.pendingRequests — same wire shape, same id routing).
    */
   pendingRequests(): ServerMessage[];
+  /** Restart every pending flow's TTL clock — mirrors ExtensionUiBridge. */
+  rearmPendingTtl(): void;
   /** Drop all subscriptions + state (best-effort teardown). */
   dispose(): void;
 }
@@ -92,13 +96,14 @@ export function createHeadlessAskBridge(
     const title = typeof input.title === "string" ? input.title : null;
     const parsed = await new Promise<ParsedResponse | null>((resolve) => {
       let onAbort: (() => void) | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const settle = (r: ParsedResponse | null) => {
         clearTimeout(timer);
         pending.delete(event.toolCallId);
         if (onAbort && ctx.signal) ctx.signal.removeEventListener("abort", onAbort);
         resolve(r);
       };
-      const timer = setTimeout(() => settle(null), FLOW_TTL_MS);
+      timer = setTimeout(() => settle(null), FLOW_TTL_MS);
       // Esc/abort during the flow must not leave the agent blocked for the
       // full TTL: settle as "no answer" and let pi-ask's fallback text stand.
       onAbort = () => settle(null);
@@ -112,6 +117,7 @@ export function createHeadlessAskBridge(
         title,
         questions,
         settle,
+        timer,
       });
       broadcast(
         requestForFlow({
@@ -164,6 +170,12 @@ export function createHeadlessAskBridge(
           questions: p.questions,
         }),
       ),
+    rearmPendingTtl() {
+      for (const p of pending.values()) {
+        clearTimeout(p.timer);
+        p.timer = setTimeout(() => p.settle(null), FLOW_TTL_MS);
+      }
+    },
     respond(msg: ExtensionUiResponseWire): boolean {
       const ask = msg.ask;
       const flowId = ask?.flow_id ?? msg.id;

@@ -5,7 +5,6 @@ import 'package:web/web.dart' as web;
 
 import 'package:app/data/push/push_notifications.dart';
 import 'package:app/data/push/push_prefs_store.dart';
-import 'package:app/data/push/push_restore.dart';
 import 'package:app/data/push/push_state.dart';
 import 'package:app/data/push/url_base64.dart';
 
@@ -176,15 +175,22 @@ class PushNotificationsWeb implements PushNotifications {
       }
       final registration = await js.serviceWorkerReady();
       final subscription = await js.pushGetSubscription(registration);
-      if (subscription == null) {
-        // Subscription gone (cleared site storage) — stale flag. The relay
-        // row is dead too; deregister it before clearing the local flag (R4).
-        await cleanupGoneSubscription(
-          endpoint: endpoint,
-          deleteSubscribe: deleteSubscribe,
-          clearEndpoint: _prefs.clearEndpoint,
-        );
-        _state = PushState.disabled;
+      final pubkey = await _fetchVapidPublicKey();
+      final rotated = subscription != null &&
+          pubkey != null &&
+          !_bytesEqual(
+              js.subscriptionServerKey(subscription),
+              urlBase64ToUint8Array(pubkey),
+          );
+      if (subscription == null || rotated) {
+        // Subscription gone (site storage cleared) or bound to a stale
+        // VAPID key — the relay row is dead too. Self-heal with a fresh
+        // subscribe (enable flow; permission is already granted so
+        // requestPermission resolves without prompting) instead of
+        // degrading to disabled.
+        js.warn('push restore: subscription missing or VAPID key rotated — re-subscribing');
+        await enable();
+        js.warn('push restore: outcome ${_lastError ?? 'ok'} (${_state.name})');
         return;
       }
       // Already subscribed locally; re-PUT so the relay mapping is
@@ -229,4 +235,13 @@ class PushNotificationsWeb implements PushNotifications {
 
   @override
   void dispose() {}
+}
+
+bool _bytesEqual(List<int>? a, List<int>? b) {
+  if (a == null || b == null) return false;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }

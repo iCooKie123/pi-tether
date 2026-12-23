@@ -44,6 +44,9 @@ interface UiRequestRecord {
   /** replyTo of the user message that triggered the flow; the resumed
    *  post-answer stream targets it (mirrors the tool_result rewrite). */
   replyTo: string | null;
+  /** Epoch ms after which reemitPendingUiRequests skips the frame — mirrors
+   *  the extension's FLOW_TTL_MS expiry (only set via the ttl_ms scenario arg). */
+  expiresAt: number | null;
 }
 
 /** Metadata for an image attached inline on a user_message. */
@@ -168,16 +171,16 @@ const scenarios: Record<string, (args: ScenarioArgs, replyTo: string | null) => 
     sendInner({ type: "tool_request", tool_call_id: toolCallId, tool: "bash", args: { command: "echo hi" } });
     void replyTo;
   },
-  ask_user_select(_args, replyTo) {
+  ask_user_select(args, replyTo) {
     const id = `ui-${Date.now()}`;
     const frame: Inner = { type: "extension_ui_request", id, method: "select", title: "Pick one", options: ["alpha", "beta"] };
-    state.uiRequests.push({ id, method: "select", title: "Pick one", answered: false, frame, replyTo });
+    state.uiRequests.push({ id, method: "select", title: "Pick one", answered: false, frame, replyTo, expiresAt: flowExpiry(args) });
     sendInner(frame);
   },
-  ask_user_confirm(_args, replyTo) {
+  ask_user_confirm(args, replyTo) {
     const id = `ui-${Date.now()}`;
     const frame: Inner = { type: "extension_ui_request", id, method: "confirm", title: "Confirm", message: "Are you sure?" };
-    state.uiRequests.push({ id, method: "confirm", title: "Confirm", answered: false, frame, replyTo });
+    state.uiRequests.push({ id, method: "confirm", title: "Confirm", answered: false, frame, replyTo, expiresAt: flowExpiry(args) });
     sendInner(frame);
   },
   ask_user_notify(_args, _replyTo) {
@@ -219,16 +222,28 @@ const scenarios: Record<string, (args: ScenarioArgs, replyTo: string | null) => 
   },
 };
 
+/** TTL mirror: `ttl_ms` scenario arg → absolute expiry (clamped to the
+ *  extension's 30-minute ceiling, CodeQL: mock-controlled duration). */
+function flowExpiry(args: ScenarioArgs): number | null {
+  if (typeof args !== "object") return null;
+  const raw = args["ttl_ms"];
+  if (typeof raw !== "number") return null;
+  return Date.now() + Math.min(Math.max(raw, 0), 30 * 60 * 1000);
+}
+
 /** BUG B mirror: the real extension replays pending ask_user flows on
  *  session_sync (pi-extension/src/index.ts `_handleSessionSync` →
  *  `pendingRequests()`), so a question fired while the app was closed
- *  re-surfaces on reopen. Re-emit every UNANSWERED request after the history
- *  frame. Idempotent by id: the reconnect's double-sync (see below) re-sends
- *  the SAME frame and the app replaces the open modal instead of stacking a
- *  second one. */
+ *  re-surfaces on reopen. Re-emit every UNANSWERED, UNEXPIRED request after
+ *  the history frame. Idempotent by id: the reconnect's double-sync (see
+ *  below) re-sends the SAME frame and the app replaces the open modal instead
+ *  of stacking a second one. */
 function reemitPendingUiRequests(): void {
+  const now = Date.now();
   for (const r of state.uiRequests) {
-    if (!r.answered) sendInner(r.frame);
+    if (r.answered) continue;
+    if (r.expiresAt !== null && now > r.expiresAt) continue; // TTL expired — mirror the bridge drop
+    sendInner(r.frame);
   }
 }
 

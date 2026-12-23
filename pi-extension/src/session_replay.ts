@@ -118,17 +118,25 @@ export function _handleSessionSync(
   // sheet). Sent AFTER the history so the modal opens over a synced chat, and
   // per-sender like the rest of this handler — a sync from owner A must not
   // pop a modal on owner B. Flows past FLOW_TTL_MS are already gone from the
-  // bridge, so an abandoned flow is never resurrected.
-  for (const req of deps().getExtensionUiBridge()?.pendingRequests() ?? []) {
+  // bridge, so an abandoned flow is never resurrected. Replaying also
+  // RE-ARMS each flow's TTL clock: an owner away past the TTL still gets
+  // the live question, and expiry counts from the last replay.
+  const uiBridge = deps().getExtensionUiBridge();
+  const uiPending = uiBridge?.pendingRequests() ?? [];
+  for (const req of uiPending) {
     sender.send(req);
   }
+  if (uiPending.length > 0) uiBridge?.rearmPendingTtl();
   // Same hole, headless (daemon/RPC) mode: the headless bridge registers the
   // flow even with zero peers attached (its broadcast is a no-op then), so a
   // question fired while the app was closed replays here on reopen. Same
   // per-sender, after-history ordering and TTL guarantee as above.
-  for (const req of deps().getHeadlessAskBridge()?.pendingRequests() ?? []) {
+  const headlessBridge = deps().getHeadlessAskBridge();
+  const headlessPending = headlessBridge?.pendingRequests() ?? [];
+  for (const req of headlessPending) {
     sender.send(req);
   }
+  if (headlessPending.length > 0) headlessBridge?.rearmPendingTtl();
 }
 
 /**
