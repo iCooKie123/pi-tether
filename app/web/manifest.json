@@ -1,6 +1,6 @@
 {
-    "name": "app",
-    "short_name": "app",
+    "name": "Pi-tether",
+    "short_name": "Pi-tether",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
