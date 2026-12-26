@@ -461,6 +461,8 @@ class ChatPage extends StatelessWidget {
       onOpenAttach: actionsEnabled
           ? () => _openAttach(context, context.read<AttachmentViewModel>())
           : null,
+      initialDraft: vm.draft,
+      onDraftChanged: vm.setDraft,
       onSend: (text) {
         final image = context.read<AttachmentViewModel>().takeImageForSend();
         vm.sendMessage(text, image: image);

@@ -176,6 +176,34 @@ void main() {
     );
   });
 
+  testWidgets('saved draft restores and sending clears it', (tester) async {
+    final changes = <String>[];
+    String? sent;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: InputBar(
+            initialDraft: 'saved draft',
+            onDraftChanged: changes.add,
+            onSend: (text) => sent = text,
+          ),
+        ),
+      ),
+    );
+
+    final field = find.byType(TextField);
+    expect(tester.widget<TextField>(field).controller?.text, 'saved draft');
+
+    await tester.enterText(field, 'updated draft');
+    expect(changes.last, 'updated draft');
+    await tester.tap(find.byKey(const Key('input-bar-action')));
+    await tester.pump();
+
+    expect(sent, 'updated draft');
+    expect(changes.last, isEmpty);
+    expect(tester.widget<TextField>(field).controller?.text, isEmpty);
+  });
+
   testWidgets('queued preview edits and clears by id', (tester) async {
     String? cleared;
     await tester.pumpWidget(

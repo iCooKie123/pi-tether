@@ -236,6 +236,62 @@ void main() {
       expect(calls, 1);
     });
 
+    test('chat drafts round-trip and isolate peers and rooms', () async {
+      final store = _FakeSecureStorage();
+      final p = Preferences(store);
+      await p.load();
+      expect(p.chatDraft('epk-a', 'main'), isNull);
+
+      await p.setChatDraft('epk-a', 'main', 'hello');
+      await p.setChatDraft('epk-a', 'room-b', 'room draft');
+      await p.setChatDraft('epk-b', 'main', 'other peer');
+      expect(p.chatDraft('epk-a', 'main'), 'hello');
+      expect(p.chatDraft('epk-a', 'room-b'), 'room draft');
+      expect(p.chatDraft('epk-b', 'main'), 'other peer');
+
+      final reloaded = Preferences(store);
+      await reloaded.load();
+      expect(reloaded.chatDraft('epk-a', 'main'), 'hello');
+      expect(reloaded.chatDraft('epk-a', 'room-b'), 'room draft');
+      expect(reloaded.chatDraft('epk-b', 'main'), 'other peer');
+
+      await reloaded.setChatDraft('epk-a', 'main', null);
+      expect(reloaded.chatDraft('epk-a', 'main'), isNull);
+      expect(reloaded.chatDraft('epk-a', 'room-b'), 'room draft');
+
+      final afterClear = Preferences(store);
+      await afterClear.load();
+      expect(afterClear.chatDraft('epk-a', 'main'), isNull);
+      expect(afterClear.chatDraft('epk-a', 'room-b'), 'room draft');
+    });
+
+    test('empty room ids share the main draft', () async {
+      final p = Preferences(_FakeSecureStorage());
+      await p.setChatDraft('epk-a', '', 'main draft');
+      expect(p.chatDraft('epk-a', 'main'), 'main draft');
+      expect(p.chatDraft('epk-a', ''), 'main draft');
+    });
+
+    test('rapid draft writes keep the latest value', () async {
+      final store = _FakeSecureStorage();
+      final p = Preferences(store);
+      await Future.wait([
+        p.setChatDraft('epk-a', 'main', 'first'),
+        p.setChatDraft('epk-a', 'main', 'latest'),
+      ]);
+      final reloaded = Preferences(store);
+      await reloaded.load();
+      expect(reloaded.chatDraft('epk-a', 'main'), 'latest');
+    });
+
+    test('malformed chat draft storage is ignored', () async {
+      final store = _FakeSecureStorage();
+      await store.write(key: 'prefs.chat_drafts', value: 'not json');
+      final p = Preferences(store);
+      await p.load();
+      expect(p.chatDraft('epk-a', 'main'), isNull);
+    });
+
     test('setSelectedRoom with null epk clears the selection', () async {
       final store = _FakeSecureStorage();
       final p = Preferences(store);

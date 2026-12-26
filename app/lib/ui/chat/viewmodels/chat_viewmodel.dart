@@ -39,6 +39,9 @@ class ChatViewModel extends ViewModel<ChatState> {
 
   PeerRecord? _activePeer;
   String _activeRoomId = 'main';
+  String _draft = '';
+  String? _draftPeerEpk;
+  String _draftRoomId = 'main';
   bool _bootstrapping = true;
   bool _disposed = false;
 
@@ -78,6 +81,9 @@ class ChatViewModel extends ViewModel<ChatState> {
   // --- AppBar-facing getters (relay/connection queries, not message data) ---
 
   PeerRecord? get activePeer => _activePeer;
+
+  /// Saved text for the active peer and room.
+  String get draft => _draft;
 
   RoomInfo? get activeRoom {
     final epk = _activePeer?.remoteEpk;
@@ -142,6 +148,9 @@ class ChatViewModel extends ViewModel<ChatState> {
   Future<void> _bootstrap() async {
     final epk = _prefs.selectedPeerEpk;
     final roomId = _prefs.selectedRoomId ?? 'main';
+    _draftPeerEpk = epk;
+    _draftRoomId = roomId;
+    _draft = epk == null ? '' : (_prefs.chatDraft(epk, roomId) ?? '');
     if (epk == null) {
       _bootstrapping = false;
       emit(const ChatNoPeer());
@@ -313,14 +322,23 @@ class ChatViewModel extends ViewModel<ChatState> {
 
   // --- Commands (writer = SyncService; lifecycle = ConnectionManager) ---
 
-  Future<void> sendMessage(String text, {MessageImage? image}) =>
-      _sync.sendMessage(
-        text,
-        image: image,
-        streamingBehavior: isWorking
-            ? UserMessageStreamingBehavior.steer
-            : null,
-      );
+  /// Saves the composer text for the active peer and room.
+  void setDraft(String value) {
+    if (_draft == value) return;
+    _draft = value;
+    final epk = _draftPeerEpk;
+    if (epk == null) return;
+    unawaited(_prefs.setChatDraft(epk, _draftRoomId, value));
+  }
+
+  Future<void> sendMessage(String text, {MessageImage? image}) {
+    setDraft('');
+    return _sync.sendMessage(
+      text,
+      image: image,
+      streamingBehavior: isWorking ? UserMessageStreamingBehavior.steer : null,
+    );
+  }
 
   Future<void> cancel(String targetId) => _sync.cancel(targetId);
 

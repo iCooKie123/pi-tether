@@ -38,6 +38,12 @@ class InputBar extends StatefulWidget {
   final bool disabled; // offline or no peer
   final bool streaming; // show cancel instead of send
   final void Function(String text) onSend;
+
+  /// Saved composer text for the active peer and room.
+  final String initialDraft;
+
+  /// Reports composer changes so the host can persist them.
+  final void Function(String text)? onDraftChanged;
   final VoidCallback? onCancel;
   final VoidCallback? onOpenQuickActions;
   final VoidCallback? onStartAudio;
@@ -66,6 +72,8 @@ class InputBar extends StatefulWidget {
   const InputBar({
     super.key,
     required this.onSend,
+    this.initialDraft = '',
+    this.onDraftChanged,
     this.onCancel,
     this.onOpenQuickActions,
     this.onStartAudio,
@@ -105,6 +113,11 @@ class _InputBarState extends State<InputBar> {
   @override
   void initState() {
     super.initState();
+    _controller.text = widget.initialDraft;
+    _empty = widget.initialDraft.isEmpty;
+    _controller.selection = TextSelection.collapsed(
+      offset: _controller.text.length,
+    );
     _controller.addListener(_onTextChange);
     _subscribeTranscripts();
   }
@@ -112,6 +125,13 @@ class _InputBarState extends State<InputBar> {
   @override
   void didUpdateWidget(InputBar old) {
     super.didUpdateWidget(old);
+    if (old.initialDraft != widget.initialDraft &&
+        widget.initialDraft != _controller.text) {
+      _controller.text = widget.initialDraft;
+      _controller.selection = TextSelection.collapsed(
+        offset: _controller.text.length,
+      );
+    }
     if (!identical(old.voice, widget.voice)) {
       _transcriptSub?.cancel();
       _subscribeTranscripts();
@@ -131,6 +151,7 @@ class _InputBarState extends State<InputBar> {
   }
 
   void _onTextChange() {
+    widget.onDraftChanged?.call(_controller.text);
     final next = _controller.text.isEmpty;
     if (next == _empty) return;
     setState(() {

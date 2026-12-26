@@ -72,6 +72,19 @@ class _FakeSecureStorage implements FlutterSecureStorage {
   }
 
   @override
+  Future<void> delete({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _s.remove(key);
+  }
+
+  @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
@@ -450,6 +463,48 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(vm.isWorking, isFalse);
     expect((vm.state as ChatReady).isWorking, isFalse);
+
+    vm.dispose();
+    sync.dispose();
+    conn.dispose();
+  });
+
+  test('draft restores, saves per room, and clears on send', () async {
+    final ch = _FakeChannel();
+    final storage = _FakeStorage();
+    final conn = ConnectionManager(
+      factory: (_, _) async => ch,
+      storage: storage,
+    );
+    final boxes = LocalBoxes();
+    final sync = SyncService(conn, boxes);
+    final read = SessionReadRepository(boxes);
+    final secure = _FakeSecureStorage();
+    final prefs = Preferences(secure);
+    await prefs.setSelectedPeerEpk(_peer.remoteEpk);
+    await prefs.setSelectedRoom(epk: _peer.remoteEpk, roomId: 'main');
+    await prefs.setChatDraft(_peer.remoteEpk, 'main', 'saved main');
+    await prefs.setChatDraft(_peer.remoteEpk, 'other', 'saved other');
+
+    conn.adopt(ch, _peer);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final vm = ChatViewModel(read, sync, conn, prefs, storage);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(vm.draft, 'saved main');
+
+    vm.setDraft('updated main');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final reloaded = Preferences(secure);
+    await reloaded.load();
+    expect(reloaded.chatDraft(_peer.remoteEpk, 'main'), 'updated main');
+    expect(reloaded.chatDraft(_peer.remoteEpk, 'other'), 'saved other');
+
+    await vm.sendMessage('updated main');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final afterSend = Preferences(secure);
+    await afterSend.load();
+    expect(afterSend.chatDraft(_peer.remoteEpk, 'main'), isNull);
+    expect(afterSend.chatDraft(_peer.remoteEpk, 'other'), 'saved other');
 
     vm.dispose();
     sync.dispose();

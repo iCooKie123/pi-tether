@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:app/data/storage/secure_storage_factory.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ThemeMode;
@@ -20,6 +22,8 @@ class Preferences extends ChangeNotifier {
   bool _onboardingCompleted = false;
   ThemeMode _themeMode = ThemeMode.system;
   AppFontScale _fontScale = AppFontScale.standard;
+  Map<String, String> _chatDrafts = {};
+  Future<void> _draftWrite = Future<void>.value();
 
   Preferences([FlutterSecureStorage? store])
       : _store = store ?? createSecureStorage();
@@ -31,6 +35,7 @@ class Preferences extends ChangeNotifier {
   static const _kOnboardingCompletedKey = 'prefs.onboarding_completed';
   static const _kThemeModeKey = 'prefs.theme_mode';
   static const _kFontScaleKey = 'prefs.font_scale';
+  static const _kChatDraftsKey = 'prefs.chat_drafts';
 
   /// True → chat hides `ToolEvent` rows (only user/assistant text remain).
   bool get hideToolCalls => _hideToolCalls;
@@ -71,6 +76,30 @@ class Preferences extends ChangeNotifier {
 
   /// Composite raw value (epk[:room]). Tests can inspect.
   String? get selectedRoomRaw => _selectedPeerEpk;
+
+  /// Unsaved composer text for one peer/room. An empty room id means `main`.
+  String? chatDraft(String epk, String roomId) =>
+      _chatDrafts[_chatDraftKey(epk, roomId)];
+
+  /// Persist composer text for one peer/room. Null or empty clears only this
+  /// draft; other peers and rooms keep their own text.
+  Future<void> setChatDraft(String epk, String roomId, String? value) async {
+    final key = _chatDraftKey(epk, roomId);
+    final cleaned = value == null || value.isEmpty ? null : value;
+    if (cleaned == null) {
+      if (!_chatDrafts.containsKey(key)) return;
+      _chatDrafts.remove(key);
+    } else {
+      if (_chatDrafts[key] == cleaned) return;
+      _chatDrafts[key] = cleaned;
+    }
+
+    // Serialize read-modify-write cycles so rapid typing cannot persist an
+    // older snapshot after a newer one.
+    final write = _draftWrite.then((_) => _writeChatDrafts());
+    _draftWrite = write.catchError((_) {});
+    await write;
+  }
 
   /// User-configured relay URL override. `null` = use the public default
   /// (`kDefaultRelayUrl` in `relay_config.dart`). Set via Settings or
@@ -140,6 +169,14 @@ class Preferences extends ChangeNotifier {
     final scale = AppFontScale.fromName(await _store.read(key: _kFontScaleKey));
     if (scale != _fontScale) {
       _fontScale = scale;
+      changed = true;
+    }
+
+    await _draftWrite;
+    final draftsRaw = await _store.read(key: _kChatDraftsKey);
+    final nextDrafts = _decodeChatDrafts(draftsRaw);
+    if (!mapEquals(nextDrafts, _chatDrafts)) {
+      _chatDrafts = nextDrafts;
       changed = true;
     }
 
@@ -232,6 +269,39 @@ class Preferences extends ChangeNotifier {
     _fontScale = value;
     await _store.write(key: _kFontScaleKey, value: value.name);
     notifyListeners();
+  }
+
+  static String _chatDraftKey(String epk, String roomId) {
+    final room = roomId.isEmpty ? 'main' : roomId;
+    return '$epk:$room';
+  }
+
+  Future<void> _writeChatDrafts() async {
+    if (_chatDrafts.isEmpty) {
+      await _store.delete(key: _kChatDraftsKey);
+    } else {
+      await _store.write(key: _kChatDraftsKey, value: jsonEncode(_chatDrafts));
+    }
+  }
+
+  static Map<String, String> _decodeChatDrafts(String? raw) {
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      final drafts = <String, String>{};
+      for (final entry in decoded.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        if (key is String && value is String && value.isNotEmpty) {
+          drafts[key] = value;
+        }
+      }
+      return drafts;
+    } catch (error) {
+      debugPrint('Ignoring malformed chat drafts: $error');
+      return {};
+    }
   }
 
   static ThemeMode _themeModeFromString(String? raw) {
