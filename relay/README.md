@@ -205,4 +205,3 @@ PITETHER_RELAY_PORT=8080 RUST_LOG=info ./target/release/relay
 cargo test
 cargo clippy -- -D warnings
 ```
-<!-- release touch: [patch] opt-in for merged PR #44 -->
