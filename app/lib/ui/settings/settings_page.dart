@@ -59,7 +59,7 @@ class SettingsPage extends StatelessWidget {
             const NotificationsSection(),
           ],
           Divider(color: colors.border, height: 1),
-          const _SectionHeader('Pairings'),
+          const _SectionHeader('Pairings', hint: 'swipe left to revoke'),
           switch (state) {
             SettingsLoading() => Padding(
               padding: const EdgeInsets.symmetric(vertical: 32),
@@ -456,20 +456,36 @@ class _NotificationsSectionState extends State<NotificationsSection> {
 
 class _SectionHeader extends StatelessWidget {
   final String label;
-  const _SectionHeader(this.label);
+
+  /// Optional muted hint shown on the same row, right-aligned
+  /// (e.g. 'swipe left to revoke' under Pairings).
+  final String? hint;
+
+  const _SectionHeader(this.label, {this.hint});
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
-      child: Text(
-        label.toUpperCase(),
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: context.colors.muted,
-          letterSpacing: 1.4,
-        ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label.toUpperCase(),
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: context.colors.muted,
+                letterSpacing: 1.4,
+              ),
+            ),
+          ),
+          if (hint != null)
+            Text(
+              hint!,
+              style: TextStyle(fontSize: 11, color: context.colors.muted),
+            ),
+        ],
       ),
     );
   }

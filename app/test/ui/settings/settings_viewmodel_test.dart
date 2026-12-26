@@ -29,6 +29,7 @@ ConnectionManager _conn({_FakeStorage? storage}) {
 
 class _FakeStorage extends PairingStorage {
   List<PeerRecord> peers;
+  final Map<String, List<PersistedRoom>> roomsByEpk = {};
   _FakeStorage(this.peers);
 
   @override
@@ -47,6 +48,11 @@ class _FakeStorage extends PairingStorage {
   @override
   Future<void> deletePeerSilent(String epk) async {
     peers = peers.where((p) => p.remoteEpk != epk).toList();
+  }
+
+  @override
+  Future<void> deleteRooms(String remoteEpk) async {
+    roomsByEpk.remove(remoteEpk);
   }
 }
 
@@ -147,6 +153,21 @@ void main() {
       expect(prefs.selectedPeerEpk, isNull);
       expect(vm.state, isA<SettingsNoPeer>());
 
+      vm.dispose();
+    });
+
+    test('revoke clears the peer\'s persisted rooms', () async {
+      final storage = _FakeStorage([_peerA()]);
+      storage.roomsByEpk['epk_A'] = const [
+        PersistedRoom(roomId: 'r1', startedAt: 1),
+      ];
+      final prefs = Preferences(_FakeSecureStorage());
+      final vm = SettingsViewModel(storage, prefs, _conn(storage: storage));
+      await Future<void>.delayed(Duration.zero);
+
+      await vm.revoke('epk_A');
+
+      expect(storage.roomsByEpk, isEmpty);
       vm.dispose();
     });
 

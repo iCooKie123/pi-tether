@@ -97,6 +97,9 @@ class SettingsViewModel extends ViewModel<SettingsState> {
     // `allowEmpty:true` — the only place in the app that opts out of
     // the empty-on-existing safety net.
     await _storage.deletePeerSilent(epk);
+    // Forget the peer's persisted room cache too, so a later re-pair
+    // starts from a clean slate rather than stale rooms.
+    await _storage.deleteRooms(epk);
     final remaining = await _storage.listPeers();
     if (_meshSync != null) {
       // ignore: unawaited_futures
