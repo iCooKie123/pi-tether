@@ -147,6 +147,7 @@ GoRouter buildRouter(
   MeshSyncService meshSync,
 ) {
   final boot = _BootState();
+  String? pendingLocation;
 
   // Plan 23 — watch for Owner-key drift on the sync surface. When the
   // platform delivers a different keypair (restored on a new device,
@@ -194,12 +195,21 @@ GoRouter buildRouter(
     initialLocation: '/boot',
     refreshListenable: boot,
     redirect: (context, state) {
-      if (!boot.ready) return '/boot';
+      final path = state.uri.path;
+      if (!boot.ready) {
+        if (path != '/' &&
+            path != '/boot' &&
+            path != '/sync-required' &&
+            path != '/onboarding') {
+          pendingLocation = state.uri.toString();
+        }
+        return '/boot';
+      }
       // Sync-required gate is sticky until the user toggles iCloud /
       // Backup on and taps "Check again". Don't redirect away from
       // /sync-required while the bridge still reports unavailable.
       if (!boot.syncAvailable) {
-        return state.uri.path == '/sync-required' ? null : '/sync-required';
+        return path == '/sync-required' ? null : '/sync-required';
       }
       // Onboarding stepper only runs on a truly fresh install — when
       // the Owner key was generated this run AND there is no
@@ -210,8 +220,15 @@ GoRouter buildRouter(
       // that covers that case more cleanly than re-running the welcome
       // wizard a second time.
       final shouldOnboard = boot.identityWasGenerated && !boot.hasPeer;
+      if (shouldOnboard) {
+        pendingLocation = null;
+      } else if (pendingLocation != null) {
+        final target = pendingLocation;
+        pendingLocation = null;
+        return target;
+      }
       final target = shouldOnboard ? '/onboarding' : '/home';
-      if (state.uri.path == '/sync-required' || state.uri.path == '/boot') {
+      if (path == '/sync-required' || path == '/boot') {
         return target;
       }
       return null;
@@ -287,9 +304,7 @@ GoRouter buildRouter(
               GoRoute(
                 path: '/home',
                 builder: (ctx, st) => MultiProvider(
-                  providers: [
-                    ViewmodelProvider<HomeViewModel>(),
-                  ],
+                  providers: [ViewmodelProvider<HomeViewModel>()],
                   child: const HomePage(),
                 ),
               ),

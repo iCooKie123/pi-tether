@@ -27,7 +27,7 @@ self.addEventListener('push', (event) => {
   let payload;
   try {
     payload = event.data ? JSON.parse(event.data.text()) : {};
-  } catch (_) {
+  } catch {
     payload = {};
   }
   const title = payload.title || 'Pi Tether';
@@ -52,6 +52,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  // Open the selected peer/room; Preferences restores the epk:room target.
   event.waitUntil(
     (async () => {
       const clientList = await self.clients.matchAll({ type: 'window' });
@@ -59,13 +60,13 @@ self.addEventListener('notificationclick', (event) => {
         if ('focus' in client) {
           await client.focus();
           if ('navigate' in client) {
-            await client.navigate('/');
+            await client.navigate('/chat');
           }
           return;
         }
       }
       if (self.clients.openWindow) {
-        await self.clients.openWindow('/');
+        await self.clients.openWindow('/chat');
       }
     })()
   );

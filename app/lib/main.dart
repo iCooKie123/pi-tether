@@ -2,6 +2,8 @@ import 'package:app/config/dependencies.dart';
 import 'package:app/data/local/boxes.dart';
 import 'package:app/data/mesh/mesh_sync_service.dart';
 import 'package:app/data/preferences/preferences.dart';
+import 'package:app/config/url_strategy_stub.dart'
+    if (dart.library.js_interop) 'package:app/config/url_strategy_web.dart';
 import 'package:app/data/push/push_bootstrap.dart'
     if (dart.library.js_interop) 'package:app/data/push/push_bootstrap_web.dart';
 import 'package:app/data/sync/sync_service.dart';
@@ -16,6 +18,7 @@ import 'package:provider/provider.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  installPathUrlStrategy();
   // Plan 31 — open the v2 SSOT boxes + WIPE the volatile runtime box BEFORE
   // anything subscribes (#3 / Risk 2).
   await LocalBoxes.init();
