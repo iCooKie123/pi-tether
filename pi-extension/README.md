@@ -683,4 +683,3 @@ for palette and export sizes.
 ## License
 
 MIT
-<!-- release touch: [patch] opt-in for merged PR #44 -->

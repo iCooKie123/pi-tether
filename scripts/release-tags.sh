@@ -5,10 +5,10 @@
 #
 # Bump gating (default NONE — a PR must opt in):
 #   [major] → X+1.0.0    [minor] → X.Y+1.0    [patch] → X.Y.Z+1
-# The tag is read from the last non-merge commit touching the component's
-# paths since its last tag. If that commit carries no tag, the component is
-# not released, even though it changed. Multiple tags in one message: the
-# highest severity wins.
+# The level is read from the LABELS of the PRs whose commits touch the
+# component's paths since its last tag. If no such PR carries a release
+# label, the component is not released, even though it changed. Across
+# several PRs, the highest severity wins.
 #
 # Components and their path sets (a change in a path set marks the component
 # affected; the relay image bakes the Flutter web dist from app/, so app/
@@ -75,34 +75,43 @@ bump_version() {
     esac
 }
 
-# Bump level from a commit message: the highest-severity [major]/[minor]/
-# [patch] tag present (case-insensitive), or "none".
-bump_level() {
-    local msg
-    msg="$(git log -1 --format=%B "$1")"
-    if grep -qi '\[major\]' <<< "$msg"; then
-        printf 'major'
-    elif grep -qi '\[minor\]' <<< "$msg"; then
-        printf 'minor'
-    elif grep -qi '\[patch\]' <<< "$msg"; then
-        printf 'patch'
+# Repo slug (owner/name): GITHUB_REPOSITORY in Actions, else from the remote.
+repo_slug() {
+    if [ -n "${GITHUB_REPOSITORY:-}" ]; then
+        printf '%s' "$GITHUB_REPOSITORY"
     else
-        printf 'none'
+        gh repo view --json nameWithOwner -q .nameWithOwner
     fi
 }
 
-# Last non-merge commit touching $paths since the component's last tag
-# (all history if the component has no tag yet). Prints a SHA, or nothing.
-last_commit_for() {
+# Labels of the PRs containing commit $1, one per line.
+pr_labels() {
+    gh api "repos/$(repo_slug)/commits/$1/pulls" --jq '.[].labels[].name' 2>/dev/null || true
+}
+
+# Bump level from PR labels: the highest-severity [major]/[minor]/[patch]
+# label across all non-merge commits touching $paths since the component's
+# last tag, or "none".
+bump_level() {
     local prefix="$1"; shift
-    local tag range
+    local tag range names
     tag="$(last_tag "$prefix")"
     if [ -n "$tag" ]; then
         range="$tag..HEAD"
     else
         range='HEAD'
     fi
-    git log --no-merges -1 --format=%H "$range" -- "$@" || true
+    names="$(git log --no-merges --format=%H "$range" -- "$@" |
+        while read -r sha; do pr_labels "$sha"; done | sort -u)"
+    if grep -qi '^\[major\]$' <<< "$names"; then
+        printf 'major'
+    elif grep -qi '^\[minor\]$' <<< "$names"; then
+        printf 'minor'
+    elif grep -qi '^\[patch\]$' <<< "$names"; then
+        printf 'patch'
+    else
+        printf 'none'
+    fi
 }
 
 # Greater of two semvers (X.Y.Z), printed as X.Y.Z.
@@ -190,12 +199,10 @@ for entry in "${COMPONENTS[@]}"; do
     if ! affected "$prefix" "${paths[@]}"; then
         continue
     fi
-    last="$(last_commit_for "$prefix" "${paths[@]}")"
-    level='none'
-    [ -n "$last" ] && level="$(bump_level "$last")"
+    level="$(bump_level "$prefix" "${paths[@]}")"
     if [ "$level" = 'none' ]; then
-        echo "skip $prefix: last commit touching ${paths[*]} has no " \
-            "[major]/[minor]/[patch] tag" >&2
+        echo "skip $prefix: no PR touching ${paths[*]} since the last tag " \
+            "carries a [major]/[minor]/[patch] label" >&2
         continue
     fi
     file_v="$("$reader")"
